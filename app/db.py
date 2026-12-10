@@ -197,6 +197,7 @@ CREATE TABLE IF NOT EXISTS hot_items (
 );
 
 CREATE INDEX IF NOT EXISTS idx_hot_scan ON hot_items(scan_id);
+CREATE INDEX IF NOT EXISTS idx_hot_source_scan ON hot_items(source, scan_id, rank);
 
 CREATE TABLE IF NOT EXISTS collection_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -551,7 +552,20 @@ def db() -> Iterable[Any]:
 
 def init_db() -> None:
     with db() as conn:
-        conn.executescript(PG_SCHEMA if IS_POSTGRES else SCHEMA)
+        if IS_POSTGRES:
+            exists = conn.execute(
+                "SELECT to_regclass('public.entities') AS t"
+            ).fetchone()["t"]
+            if not exists:
+                conn.executescript(PG_SCHEMA)
+            else:
+                # 已初始化的库不再重复执行整套 DDL，避免每次冷启动几十次跨区往返。
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_hot_source_scan "
+                    "ON hot_items(source, scan_id, rank)"
+                )
+        else:
+            conn.executescript(SCHEMA)
         _migrate(conn)
         if IS_POSTGRES and AUTO_SEED_FROM_SQLITE:
             _seed_from_sqlite(conn)

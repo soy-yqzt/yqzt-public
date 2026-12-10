@@ -2029,40 +2029,49 @@ def latest_hot(limit: int = 200) -> dict[str, Any]:
 
     不同榜单有独立的抓取间隔，若只读取“最近一次扫描”，间隔未到的榜单会整组消失。
     因此按来源分别取最新快照，再按固定顺序拼接，保证所有榜单同时可见。
+    用单条 SQL 完成，避免跨区域数据库上逐来源多次往返。
     """
     with db() as conn:
-        present = [
-            row["source"]
-            for row in conn.execute("SELECT DISTINCT source FROM hot_items").fetchall()
-        ]
-        if not present:
-            return {"scanId": None, "fetchedAt": None, "items": []}
-        ordered = [name for name in HOT_SOURCE_ORDER if name in present]
-        ordered += sorted(set(present) - set(ordered))
-        per_source = max(10, limit // max(1, len(ordered)))
-        items: list[dict[str, Any]] = []
-        latest_scan_id = None
-        latest_fetched_at = None
-        for source in ordered:
-            last = conn.execute(
-                "SELECT scan_id FROM hot_items WHERE source=? ORDER BY id DESC LIMIT 1",
-                (source,),
-            ).fetchone()
-            if not last:
-                continue
-            rows = conn.execute(
-                "SELECT * FROM hot_items WHERE source=? AND scan_id=? ORDER BY rank LIMIT ?",
-                (source, last["scan_id"], per_source),
-            ).fetchall()
-            for row in rows:
-                item = dict(row)
-                items.append(item)
-                fetched_at = item.get("fetched_at")
-                if fetched_at and (latest_fetched_at is None or fetched_at > latest_fetched_at):
-                    latest_fetched_at = fetched_at
-                scan_id = item.get("scan_id")
-                if scan_id is not None and (latest_scan_id is None or scan_id > latest_scan_id):
-                    latest_scan_id = scan_id
+        rows = conn.execute(
+            """
+            WITH ranked AS (
+                SELECT source, scan_id,
+                       ROW_NUMBER() OVER (PARTITION BY source ORDER BY id DESC) AS rn
+                FROM hot_items
+            ),
+            latest AS (
+                SELECT source, scan_id FROM ranked WHERE rn = 1
+            )
+            SELECT hi.*
+            FROM hot_items hi
+            JOIN latest l ON hi.source = l.source AND hi.scan_id = l.scan_id
+            ORDER BY hi.rank
+            """
+        ).fetchall()
+    if not rows:
+        return {"scanId": None, "fetchedAt": None, "items": []}
+
+    present = {row["source"] for row in rows}
+    ordered = [name for name in HOT_SOURCE_ORDER if name in present]
+    ordered += sorted(present - set(ordered))
+    per_source = max(10, limit // max(1, len(ordered)))
+    grouped: dict[str, list[dict[str, Any]]] = {name: [] for name in ordered}
+    latest_scan_id = None
+    latest_fetched_at = None
+    for row in rows:
+        bucket = grouped.get(row["source"])
+        if bucket is None or len(bucket) >= per_source:
+            continue
+        item = dict(row)
+        bucket.append(item)
+        fetched_at = item.get("fetched_at")
+        if fetched_at and (latest_fetched_at is None or fetched_at > latest_fetched_at):
+            latest_fetched_at = fetched_at
+        scan_id = item.get("scan_id")
+        if scan_id is not None and (latest_scan_id is None or scan_id > latest_scan_id):
+            latest_scan_id = scan_id
+
+    items = [item for name in ordered for item in grouped[name]]
     return {
         "scanId": latest_scan_id,
         "fetchedAt": latest_fetched_at,
@@ -3161,19 +3170,22 @@ def update_platform_status(
 
 def dashboard_stats() -> dict[str, Any]:
     with db() as conn:
-        entities = conn.execute("SELECT COUNT(*) AS c FROM entities").fetchone()["c"]
-        events = conn.execute("SELECT COUNT(*) AS c FROM events").fetchone()["c"]
-        red = conn.execute("SELECT COUNT(*) AS c FROM events WHERE level='red'").fetchone()["c"]
-        pending = conn.execute("SELECT COUNT(*) AS c FROM events WHERE eval_status='pending_review'").fetchone()["c"]
-        hot = conn.execute("SELECT COUNT(*) AS c FROM hot_items").fetchone()["c"]
-        runs = conn.execute("SELECT COUNT(*) AS c FROM collection_runs").fetchone()["c"]
-        ai_pending = conn.execute(
-            "SELECT COUNT(*) AS c FROM ai_tasks WHERE status='pending_agent'"
-        ).fetchone()["c"]
+        row = conn.execute(
+            """
+            SELECT
+                (SELECT COUNT(*) FROM entities) AS entities,
+                (SELECT COUNT(*) FROM events) AS events,
+                (SELECT COUNT(*) FROM events WHERE level='red') AS red,
+                (SELECT COUNT(*) FROM events WHERE eval_status='pending_review') AS pending,
+                (SELECT COUNT(*) FROM hot_items) AS hot_items,
+                (SELECT COUNT(*) FROM collection_runs) AS runs,
+                (SELECT COUNT(*) FROM ai_tasks WHERE status='pending_agent') AS ai_pending
+            """
+        ).fetchone()
     return {
-        "entities": entities, "events": events, "red": red,
-        "pending": pending, "hotItems": hot, "runs": runs,
-        "aiPending": ai_pending,
+        "entities": row["entities"], "events": row["events"], "red": row["red"],
+        "pending": row["pending"], "hotItems": row["hot_items"], "runs": row["runs"],
+        "aiPending": row["ai_pending"],
     }
 
 
