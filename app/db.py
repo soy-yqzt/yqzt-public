@@ -488,13 +488,37 @@ def today_iso() -> str:
     return datetime.now().date().isoformat()
 
 
+_PG_POOL: Any = None
+
+
+def _pg_pool() -> Any:
+    """复用 PostgreSQL 连接，避免每个请求都重新建连（Neon 上尤其昂贵）。"""
+    global _PG_POOL
+    if _PG_POOL is None:
+        from psycopg.rows import dict_row
+        from psycopg_pool import ConnectionPool
+
+        url = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+        _PG_POOL = ConnectionPool(
+            conninfo=url,
+            min_size=0,
+            max_size=4,
+            timeout=8,
+            max_idle=60,
+            kwargs={"row_factory": dict_row, "connect_timeout": 5},
+            check=ConnectionPool.check_connection,
+            open=True,
+        )
+    return _PG_POOL
+
+
 def get_conn() -> Any:
     if IS_POSTGRES:
         import psycopg
         from psycopg.rows import dict_row
 
         url = DATABASE_URL.replace("postgres://", "postgresql://", 1)
-        return _PGConnection(psycopg.connect(url, row_factory=dict_row, connect_timeout=15))
+        return _PGConnection(psycopg.connect(url, row_factory=dict_row, connect_timeout=5))
     conn = sqlite3.connect(str(DB_PATH), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
@@ -504,6 +528,16 @@ def get_conn() -> Any:
 
 @contextmanager
 def db() -> Iterable[Any]:
+    if IS_POSTGRES:
+        with _pg_pool().connection() as raw:
+            conn = _PGConnection(raw)
+            try:
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return
     conn = get_conn()
     try:
         yield conn
