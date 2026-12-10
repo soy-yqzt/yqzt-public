@@ -15,9 +15,9 @@ services:
       # 外部 PostgreSQL（Neon 免费版）。创建 Blueprint 时按提示填入连接串。
       - key: DATABASE_URL
         sync: false
-      # 数据已直接导入 Neon，无需在容器启动时从 SQLite 快照播种
+      # 首次启动且 Neon 为空时，从镜像内 data/yqzt.db 快照自动导入
       - key: AUTO_SEED_FROM_SQLITE
-        value: "0"
+        value: "1"
       - key: AI_MODE
         value: rule
       - key: TZ
