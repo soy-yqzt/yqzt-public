@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>舆情侦探 · 名人/IP 舆情定级</title>
+  <link rel="stylesheet" href="/static/styles.css?v=3.2.2-20261210" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">舆</div>
+      <div class="brand-text">
+        <h1>舆情侦探</h1>
+        <p>名人/知名IP舆情收录与风险预警</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="aiPill" class="pill pill-muted">AI 状态加载中</span>
+      <span id="rulePill" class="pill pill-muted">规则 V3.1.0</span>
+      <button id="openAiTasksBtn" class="btn btn-ghost" type="button">AI 任务 <span id="aiTaskCount" class="mini-count">0</span></button>
+      <button id="openHotBtn" class="btn btn-ghost" type="button">全网热搜</button>
+      <a class="btn btn-ghost" href="/admin">管理后台</a>
+    </div>
+  </header>
+
+  <div class="page-alert-wrap">
+    <section id="hotAlertBanner" class="hot-alert-banner hidden">
+      <div class="hot-alert-head">
+        <div>
+          <span class="hot-alert-kicker">全网热搜 · 负面舆情提示</span>
+          <h2 id="hotAlertTitle">正在识别名人 / IP 负面舆情…</h2>
+          <p id="hotAlertMeta" class="hot-alert-meta"></p>
+        </div>
+        <div class="hot-alert-actions">
+          <button id="refreshHotAlerts" class="btn btn-ghost" type="button">刷新</button>
+          <button id="hotAlertOpenBoard" class="btn btn-ghost" type="button">查看热搜榜</button>
+        </div>
+      </div>
+      <div id="hotAlertList" class="hot-alert-list"></div>
+    </section>
+  </div>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="stats-grid" id="statsGrid">
+        <div class="stat-card"><span>已建档</span><strong id="statEntities">0</strong></div>
+        <div class="stat-card"><span>舆情事件</span><strong id="statEvents">0</strong></div>
+        <div class="stat-card stat-red"><span>红色事件</span><strong id="statRed">0</strong></div>
+        <button class="stat-card stat-pending" id="statPendingBtn" type="button"><span>待复核</span><strong id="statPending">0</strong></button>
+      </div>
+
+      <section class="panel entity-panel">
+        <div class="panel-head">
+          <h2>已建档实体</h2>
+          <button id="refreshEntities" class="icon-btn" type="button" title="刷新档案">刷新</button>
+        </div>
+        <input id="entityFilter" class="filter-input" type="search" placeholder="筛选人物 / IP 名称" />
+        <div id="levelFilter" class="level-filter" role="group" aria-label="按舆情等级筛选">
+          <button class="level-chip active" type="button" data-level-filter="">全部</button>
+          <button class="level-chip level-red" type="button" data-level-filter="red">红色</button>
+          <button class="level-chip level-orange" type="button" data-level-filter="orange">橙色</button>
+          <button class="level-chip level-yellow" type="button" data-level-filter="yellow">黄色</button>
+          <button class="level-chip level-blue" type="button" data-level-filter="blue">蓝色</button>
+        </div>
+        <div id="entityList" class="entity-list">
+          <div class="list-empty">暂无档案，先在右侧收录一个目标。</div>
+        </div>
+      </section>
+
+      <section class="panel source-panel">
+        <div class="panel-head"><h2>数据源状态</h2></div>
+        <div id="sourceList" class="source-list"></div>
+      </section>
+    </aside>
+
+    <main class="main">
+      <section class="panel collect-card">
+        <div class="collect-copy">
+          <h2>收录并检索</h2>
+          <p>真实抓取公开网页与 B 站内容；配置 AI 后自动抽取定级事实，未配置时使用规则兜底。红 / 橙必须有可核实依据。</p>
+        </div>
+        <form id="collectForm" class="collect-form">
+          <div class="field field-grow">
+            <label for="entityName">人物 / IP 名称</label>
+            <input id="entityName" name="name" type="text" placeholder="例如：某人姓名、某综艺节目名" autocomplete="off" required />
+          </div>
+          <div class="field">
+            <label for="entityCategory">类型</label>
+            <select id="entityCategory" name="category">
+              <option value="celebrity">艺人 / 名人</option>
+              <option value="sports">体育明星</option>
+              <option value="ip">知名 IP</option>
+              <option value="show">节目 / 剧集</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="marketScope">市场范围</label>
+            <select id="marketScope" name="market_scope">
+              <option value="domestic">境内</option>
+              <option value="global">境内外</option>
+            </select>
+          </div>
+          <div class="field field-alias">
+            <label for="entityAliases">别名（可选，逗号分隔）</label>
+            <input id="entityAliases" name="aliases" type="text" placeholder="本名、艺名、英文名" autocomplete="off" />
+          </div>
+          <button class="btn btn-primary collect-btn" type="submit">收录并检索</button>
+        </form>
+        <div class="collect-hint" id="collectHint">首次收录会检索公开网页、B站并聚合重复事件，通常需要几十秒。</div>
+      </section>
+
+      <section id="detail" class="detail">
+        <div class="empty-state">
+          <div class="empty-mark">舆</div>
+          <h2>从一个名字开始</h2>
+          <p>输入人物或 IP 名称后，系统会抓取公开信息、聚合事件、抽取定级事实，并按 V3.0 规则计算红 / 橙 / 黄 / 蓝等级。</p>
+          <div class="empty-features">
+            <span>真实抓取</span><span>AI 事实抽取</span><span>一票红 R1–R6</span><span>保底与升降级</span>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="hotDrawer" class="drawer hidden" aria-hidden="true">
+    <div class="drawer-backdrop" data-close-hot></div>
+    <section class="drawer-panel">
+      <div class="drawer-head">
+        <div>
+          <h2>全网热搜</h2>
+          <p id="hotMeta">微博 / 百度 / 今日头条 / B站 / 知乎 / 抖音热搜</p>
+        </div>
+        <button class="icon-btn" type="button" data-close-hot>关闭</button>
+      </div>
+      <div class="drawer-toolbar">
+        <button id="scanHotBtn" class="btn btn-primary" type="button">重新扫描</button>
+        <button id="expandHotBtn" class="btn btn-ghost" type="button">全部展开</button>
+        <button id="collapseHotBtn" class="btn btn-ghost" type="button">全部折叠</button>
+        <label class="check-label"><input id="aiRecognize" type="checkbox" /> AI 识别人名</label>
+      </div>
+      <div id="hotErrors" class="hot-errors"></div>
+      <div id="hotRecognition" class="recognition"></div>
+      <div id="hotList" class="hot-list"><div class="list-empty">正在读取热搜…</div></div>
+    </section>
+  </div>
+
+  <div id="reviewDrawer" class="drawer hidden" aria-hidden="true">
+    <div class="drawer-backdrop" data-close-review></div>
+    <section class="drawer-panel drawer-narrow">
+      <div class="drawer-head">
+        <div><h2>待复核队列</h2><p>红 / 橙依据不足或待补证的事件</p></div>
+        <button class="icon-btn" type="button" data-close-review>关闭</button>
+      </div>
+      <div id="reviewList" class="review-list"><div class="list-empty">加载中…</div></div>
+    </section>
+  </div>
+
+  <div id="aiTaskDrawer" class="drawer hidden" aria-hidden="true">
+    <div class="drawer-backdrop" data-close-ai-tasks></div>
+    <section class="drawer-panel">
+      <div class="drawer-head">
+        <div>
+          <h2>TRAE AI 待处理任务</h2>
+          <p>按“复制任务 → 粘贴到 TRAE → 粘贴 JSON 回填”三步处理；结果草稿会自动保存在本机。</p>
+        </div>
+        <button class="icon-btn" type="button" data-close-ai-tasks>关闭</button>
+      </div>
+      <div class="drawer-toolbar">
+        <button id="refreshAiTasksBtn" class="btn btn-ghost" type="button">刷新队列</button>
+        <button id="copyAllAiTasksBtn" class="btn btn-ghost" type="button">复制全部任务</button>
+        <button id="openNextAiTaskBtn" class="btn btn-ghost" type="button">处理下一条</button>
+        <button id="aiTokenBtn" class="btn btn-ghost" type="button">设置令牌</button>
+        <span id="aiTaskHint" class="muted"></span>
+      </div>
+      <div id="aiTaskList" class="ai-task-list"><div class="list-empty">暂无待处理任务</div></div>
+    </section>
+  </div>
+
+  <div id="inputModal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" data-close-input></div>
+    <section class="modal-panel modal-panel-sm">
+      <div class="modal-head">
+        <div><h2 id="inputTitle">请输入</h2><p id="inputTip"></p></div>
+        <button class="icon-btn" type="button" data-close-input>关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label id="inputLabel" for="inputField">内容</label>
+          <input id="inputField" type="text" autocomplete="off" />
+          <textarea id="inputArea" class="hidden" rows="5"></textarea>
+        </div>
+        <div class="modal-actions">
+          <button id="inputCancelBtn" class="btn btn-ghost" type="button">取消</button>
+          <button id="inputOkBtn" class="btn btn-primary" type="button">确定</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="adminModal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" data-close-admin></div>
+    <section class="modal-panel">
+      <div class="modal-head">
+        <div><h2>人工校正</h2><p id="adminEventTitle">事件</p></div>
+        <button class="icon-btn" type="button" data-close-admin>关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="admin-section">
+          <h3>等级覆盖</h3>
+          <p class="muted">红色 / 橙色必须填写定级依据；所有操作写入等级变更日志。</p>
+          <div class="form-row">
+            <div class="field"><label>目标等级</label>
+              <select id="adminLevel">
+                <option value="red">红·重大</option>
+                <option value="orange">橙·较大</option>
+                <option value="yellow">黄·关注</option>
+                <option value="blue">蓝·常规</option>
+              </select>
+            </div>
+            <div class="field field-grow"><label>理由</label><input id="adminReason" type="text" placeholder="必填，例如：补充官方处罚决定书" /></div>
+          </div>
+          <div class="basis-grid">
+            <div class="field"><label>依据类型</label>
+              <select id="basisType">
+                <option value="judgment">司法判决</option>
+                <option value="penalty">行政处罚</option>
+                <option value="official_statement">官方通报</option>
+                <option value="central_media">央媒报道</option>
+                <option value="industry_action">行业处置</option>
+                <option value="platform_action">平台处置</option>
+                <option value="brand_action">品牌解约</option>
+                <option value="media">媒体报道</option>
+              </select>
+            </div>
+            <div class="field field-grow"><label>依据标题</label><input id="basisTitle" type="text" placeholder="例如：税务行政处罚决定" /></div>
+            <div class="field"><label>来源</label><input id="basisSource" type="text" placeholder="国家税务总局 / 央视网" /></div>
+            <div class="field field-grow"><label>链接</label><input id="basisUrl" type="url" placeholder="https://" /></div>
+            <div class="field"><label>日期</label><input id="basisDate" type="date" /></div>
+          </div>
+          <div class="modal-actions">
+            <button id="overrideBtn" class="btn btn-primary" type="button">保存等级覆盖</button>
+            <button id="basisOnlyBtn" class="btn btn-ghost" type="button">仅补充依据</button>
+          </div>
+        </div>
+
+        <div class="admin-section">
+          <h3>合规标记（内部）</h3>
+          <p class="muted">劣迹（tainted）独立于等级，不由红色推导；标记必须填写依据。</p>
+          <div class="form-row">
+            <div class="field field-grow"><label>劣迹依据</label><input id="taintedBasis" type="text" placeholder="处罚决定书 / 判决 / 官媒点名 + 下架记录" /></div>
+            <button id="taintedOnBtn" class="btn btn-warn" type="button">标记劣迹</button>
+            <button id="taintedOffBtn" class="btn btn-ghost" type="button">撤销劣迹</button>
+          </div>
+        </div>
+
+        <div class="admin-section">
+          <h3>硬证据澄清 / 降级</h3>
+          <p class="muted">仅接受法院胜诉、官方澄清、处罚撤销、指控撤回；红色降级需勾选双人复核。</p>
+          <div class="basis-grid">
+            <div class="field"><label>硬证据类型</label>
+              <select id="clearType">
+                <option value="court_win">法院胜诉</option>
+                <option value="official_clear">官方澄清</option>
+                <option value="penalty_revoked">处罚撤销</option>
+                <option value="allegation_withdrawn">指控撤回</option>
+              </select>
+            </div>
+            <div class="field field-grow"><label>标题</label><input id="clearTitle" type="text" placeholder="例如：法院判决书 / 官方澄清通报" /></div>
+            <div class="field"><label>来源</label><input id="clearSource" type="text" placeholder="法院 / 官方机构" /></div>
+            <div class="field field-grow"><label>链接</label><input id="clearUrl" type="url" placeholder="https://" /></div>
+            <div class="field"><label>日期</label><input id="clearDate" type="date" /></div>
+          </div>
+          <label class="check-label"><input id="doubleReviewed" type="checkbox" /> 红色降级已完成双人复核</label>
+          <div class="modal-actions">
+            <button id="clearedBtn" class="btn btn-danger" type="button">标记澄清并降级</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="loading" class="loading hidden" aria-hidden="true">
+    <div class="loading-box">
+      <div class="spinner"></div>
+      <h2 id="loadingTitle">正在收录</h2>
+      <p id="loadingText">正在检索公开网页与 B 站…</p>
+      <div class="loading-steps">
+        <span>检索</span><span>聚合</span><span>AI 抽取</span><span>规则定级</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+  <script src="/static/app.js?v=3.2.2-20261210"></script>
+</body>
+</html>

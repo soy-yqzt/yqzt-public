@@ -1,0 +1,38 @@
+services:
+  - type: web
+    name: yqzt
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      # 首次创建时自动生成管理员令牌，可在 Render 控制台 Environment 中查看
+      - key: ADMIN_TOKEN
+        generateValue: true
+      # 外部 PostgreSQL（Neon 免费版）。创建 Blueprint 时按提示填入连接串。
+      - key: DATABASE_URL
+        sync: false
+      # 数据已直接导入 Neon，无需在容器启动时从 SQLite 快照播种
+      - key: AUTO_SEED_FROM_SQLITE
+        value: "0"
+      - key: AI_MODE
+        value: rule
+      - key: TZ
+        value: Asia/Shanghai
+      - key: DATA_DIR
+        value: /app/data
+      - key: DB_PATH
+        value: /app/data/yqzt.db
+      # 免费 Neon 每月 100 CU 小时；把调度检查间隔放宽到 10 分钟，
+      # 让数据库在两次检查之间进入休眠，避免整月持续计费。
+      - key: HOT_SCHEDULER_ENABLED
+        value: "1"
+      - key: HOT_SCHEDULER_TICK
+        value: "600"
+      - key: SCRAPE_TIMEOUT
+        value: "15"
+      - key: SCRAPE_CONCURRENCY
+        value: "2"

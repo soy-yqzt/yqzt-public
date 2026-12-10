@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>舆情侦探 · 管理后台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/admin.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">管</div>
+      <div class="brand-text">
+        <h1>舆情侦探 · 管理后台</h1>
+        <p>实体管理 / 批量收录 / AI 监测 / 热搜配置</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="adminAuthPill" class="pill pill-muted">令牌状态加载中</span>
+      <a class="btn btn-ghost" href="/">返回前台</a>
+      <button id="setTokenBtn" class="btn btn-ghost" type="button">设置管理员令牌</button>
+    </div>
+  </header>
+
+  <nav class="admin-tabs" id="adminTabs">
+    <button class="admin-tab active" type="button" data-tab="entities">实体管理</button>
+    <button class="admin-tab" type="button" data-tab="review">待复核判定</button>
+    <button class="admin-tab" type="button" data-tab="ai">AI 总量监测</button>
+    <button class="admin-tab" type="button" data-tab="ai-config">AI 接入</button>
+    <button class="admin-tab" type="button" data-tab="hot">热搜监测与配置</button>
+  </nav>
+
+  <main class="admin-main">
+    <section class="admin-tab-panel" data-panel="entities">
+      <div class="admin-grid-2">
+        <section class="panel admin-card">
+          <div class="panel-head">
+            <h2>批量收录</h2>
+            <span class="hint">每行一个名称，最多 30 个；可用「名称 | 别名1,别名2」补充别名</span>
+          </div>
+          <textarea id="batchNames" class="admin-batch-input" placeholder="每行一个名称，例如：&#10;某人姓名&#10;某综艺节目名 | 节目别名,英文名&#10;某知名 IP"></textarea>
+          <div class="admin-form-row">
+            <select id="batchCategory">
+              <option value="celebrity">艺人 / 名人</option>
+              <option value="sports">体育明星</option>
+              <option value="ip">知名 IP</option>
+              <option value="show">节目 / 剧集</option>
+            </select>
+            <button id="batchStartBtn" class="btn btn-primary" type="button">开始批量收录</button>
+            <span class="hint">任务在服务端后台运行，可离开本页</span>
+          </div>
+          <div id="batchStatus" class="admin-note">尚未发起批量收录。</div>
+          <div id="batchResults" class="admin-table-wrap"></div>
+        </section>
+
+        <section class="panel admin-card">
+          <div class="panel-head">
+            <h2>已收录实体 <span id="entityCount" class="hint"></span></h2>
+            <button id="reloadEntities" class="btn btn-ghost" type="button">刷新列表</button>
+          </div>
+          <div class="admin-form-row admin-entity-filter">
+            <input id="adminEntityNameFilter" type="search" placeholder="按名称 / 别名筛选" />
+            <select id="adminEntityLevelFilter" aria-label="按定级筛选">
+              <option value="">全部定级</option>
+              <option value="red">红色</option>
+              <option value="orange">橙色</option>
+              <option value="yellow">黄色</option>
+              <option value="blue">蓝色</option>
+            </select>
+          </div>
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>名称</th>
+                  <th>类型</th>
+                  <th>定级</th>
+                  <th>事件</th>
+                  <th>更新时间</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="entityRows">
+                <tr><td colspan="6" class="hint">加载中…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <section id="entityDetailPanel" class="panel admin-card hidden">
+        <div class="panel-head">
+          <div>
+            <h2 id="detailName">实体详情</h2>
+            <span id="detailMeta" class="hint"></span>
+          </div>
+          <div class="row-actions">
+            <button id="detailLevelBtn" class="btn btn-ghost" type="button">修改定级</button>
+            <button id="detailDeleteBtn" class="btn btn-danger" type="button">删除实体</button>
+            <button id="closeEntityDetail" class="btn btn-ghost" type="button">返回列表</button>
+          </div>
+        </div>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>舆情事件</th>
+                <th>等级</th>
+                <th>日期</th>
+                <th>信源 / 依据</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="entityEventRows"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <section class="admin-tab-panel hidden" data-panel="review">
+      <section class="panel admin-card">
+        <div class="panel-head">
+          <div>
+            <h2>待复核事件判定</h2>
+            <span class="hint">红 / 橙事件依据不足时进入待复核；判定后写回等级、依据与归档时间</span>
+          </div>
+          <button id="reloadReview" class="btn btn-ghost" type="button">刷新队列</button>
+        </div>
+        <div id="reviewSummary" class="admin-note">正在加载待复核队列…</div>
+        <div id="reviewTable" class="admin-table-wrap"></div>
+      </section>
+    </section>
+
+    <section class="admin-tab-panel hidden" data-panel="ai">
+      <div class="admin-stat-grid" id="aiStats"></div>
+      <div class="admin-grid-2" style="margin-top:16px">
+        <section class="panel admin-card">
+          <h2>按状态分布</h2>
+          <div id="aiStatusTable" class="admin-table-wrap"></div>
+        </section>
+        <section class="panel admin-card">
+          <h2>按提供方 / 模型</h2>
+          <div id="aiProviderTable" class="admin-table-wrap"></div>
+        </section>
+      </div>
+      <section class="panel admin-card" style="margin-top:16px">
+        <h2>最近 AI 调用</h2>
+        <div id="aiRecent" class="admin-table-wrap"></div>
+      </section>
+    </section>
+
+    <section class="admin-tab-panel hidden" data-panel="ai-config">
+      <section class="panel admin-card">
+        <div class="panel-head">
+          <div>
+            <h2>AI API 接入</h2>
+            <span id="aiConfigStatus" class="hint">加载中…</span>
+          </div>
+          <button id="testAiConfig" class="btn btn-ghost" type="button">测试连接</button>
+        </div>
+        <div class="admin-grid-2">
+          <div class="field">
+            <label for="aiMode">AI 开关</label>
+            <select id="aiMode">
+              <option value="rule">关闭 · 仅规则引擎</option>
+              <option value="api">开启 · API 直连</option>
+              <option value="trae_agent">TRAE 队列模式</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="aiProviderName">提供方名称</label>
+            <input id="aiProviderName" type="text" placeholder="例如 DeepSeek / OpenAI" />
+          </div>
+          <div class="field">
+            <label for="aiBaseUrl">Base URL</label>
+            <input id="aiBaseUrl" type="text" placeholder="https://api.deepseek.com/v1" />
+          </div>
+          <div class="field">
+            <label for="aiModel">模型</label>
+            <input id="aiModel" type="text" placeholder="deepseek-chat" />
+          </div>
+          <div class="field">
+            <label for="aiApiKey">API Key</label>
+            <input id="aiApiKey" type="password" autocomplete="new-password" placeholder="留空表示不修改已保存的 Key" />
+          </div>
+          <div class="field">
+            <label for="aiTimeout">超时（秒）</label>
+            <input id="aiTimeout" type="number" min="5" max="180" step="1" />
+          </div>
+          <div class="field">
+            <label for="aiMaxEvents">单次最多分析事件数</label>
+            <input id="aiMaxEvents" type="number" min="1" max="20" step="1" />
+          </div>
+        </div>
+        <div class="admin-form-row">
+          <button id="saveAiConfig" class="btn btn-primary" type="button">保存并应用</button>
+          <label class="hint"><input id="aiClearKey" type="checkbox" /> 清除已保存的 Key</label>
+        </div>
+        <div class="admin-note" id="aiConfigHint">配置保存在本地数据库，重启后仍然生效；管理后台配置优先于 .env。保存后无需重启服务。</div>
+        <div class="admin-note" id="aiTestResult"></div>
+      </section>
+    </section>
+
+    <section class="admin-tab-panel hidden" data-panel="hot">
+      <div class="admin-grid-2">
+        <section class="panel admin-card">
+          <div class="panel-head">
+            <h2>热搜抓取源</h2>
+            <button id="saveHotSources" class="btn btn-primary" type="button">保存配置</button>
+          </div>
+          <div id="hotSources"><div class="hint">加载中…</div></div>
+          <p class="hint" style="margin-top:10px">微博 / 知乎 / 抖音 / 小红书已接入免费公开渠道；小红书可设置 XHS_HOT_API 覆盖，渠道失效时会记录真实错误。抓取间隔按渠道特点单独配置。</p>
+        </section>
+        <section class="panel admin-card">
+          <div class="panel-head">
+            <h2>抓取监测</h2>
+            <button id="runHotScan" class="btn btn-primary" type="button">立即抓取</button>
+          </div>
+          <div id="hotScanHint" class="admin-note">正在读取抓取记录…</div>
+        </section>
+      </div>
+      <section class="panel admin-card" style="margin-top:16px">
+        <div class="panel-head">
+          <div>
+            <h2>负面舆情提示与收录情况</h2>
+            <span id="hotAlertStats" class="hint">等待抓取后识别</span>
+          </div>
+          <button id="reloadHotAlerts" class="btn btn-ghost" type="button">刷新</button>
+        </div>
+        <div id="hotAlerts" class="admin-table-wrap"><div class="hint">暂无负面舆情提示。</div></div>
+      </section>
+      <section class="panel admin-card" style="margin-top:16px">
+        <h2>抓取历史</h2>
+        <div id="hotScanHistory" class="admin-table-wrap"></div>
+      </section>
+    </section>
+  </main>
+
+  <div id="levelModal" class="modal hidden admin-level-modal" aria-hidden="true">
+    <div class="modal-backdrop" data-close-level></div>
+    <section class="modal-panel">
+      <div class="modal-head">
+        <div><h2>修改实体定级</h2><p id="levelEntityName">实体</p></div>
+        <button class="icon-btn" type="button" data-close-level>关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label for="levelSelect">目标等级</label>
+          <select id="levelSelect">
+            <option value="red">红·重大</option>
+            <option value="orange">橙·较大</option>
+            <option value="yellow">黄·关注</option>
+            <option value="blue">蓝·常规</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="levelReason">人工定级理由（必填）</label>
+          <input id="levelReason" type="text" placeholder="例如：依据官方通报，人工核定为红色" />
+        </div>
+        <div id="levelOverrideInfo" class="admin-note"></div>
+        <div class="modal-actions">
+          <button id="saveLevelBtn" class="btn btn-primary" type="button">保存定级</button>
+          <button id="clearLevelBtn" class="btn btn-ghost" type="button">恢复自动定级</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="reviewModal" class="modal hidden admin-level-modal" aria-hidden="true">
+    <div class="modal-backdrop" data-close-review-modal></div>
+    <section class="modal-panel">
+      <div class="modal-head">
+        <div><h2>判定并归档</h2><p id="reviewEventTitle">事件</p></div>
+        <button class="icon-btn" type="button" data-close-review-modal>关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label for="reviewLevel">目标等级</label>
+          <select id="reviewLevel">
+            <option value="red">红·重大</option>
+            <option value="orange">橙·较大</option>
+            <option value="yellow">黄·关注</option>
+            <option value="blue">蓝·常规</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="reviewReason">判定理由（必填）</label>
+          <input id="reviewReason" type="text" placeholder="例如：官方处罚决定书已核实，确认橙色并归档" />
+        </div>
+        <div id="reviewBasisInfo" class="admin-note"></div>
+        <div>
+          <strong style="font-size:13px">补充定级依据（红色 / 橙色且已有依据时可留空）</strong>
+          <div class="basis-grid">
+            <div class="field"><label for="reviewBasisType">依据类型</label>
+              <select id="reviewBasisType">
+                <option value="judgment">司法判决</option>
+                <option value="penalty">行政处罚</option>
+                <option value="official_statement">官方通报</option>
+                <option value="central_media">央媒报道</option>
+                <option value="industry_action">行业处置</option>
+                <option value="platform_action">平台处置</option>
+                <option value="brand_action">品牌解约</option>
+                <option value="media">媒体报道</option>
+              </select>
+            </div>
+            <div class="field"><label for="reviewBasisTitle">依据标题</label><input id="reviewBasisTitle" type="text" placeholder="例如：税务行政处罚决定" /></div>
+            <div class="field"><label for="reviewBasisSource">来源</label><input id="reviewBasisSource" type="text" placeholder="国家税务总局 / 央视网" /></div>
+            <div class="field"><label for="reviewBasisUrl">链接</label><input id="reviewBasisUrl" type="url" placeholder="https://" /></div>
+            <div class="field"><label for="reviewBasisDate">日期</label><input id="reviewBasisDate" type="date" /></div>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button id="saveReviewBtn" class="btn btn-primary" type="button">确认判定并归档</button>
+          <button class="btn btn-ghost" type="button" data-close-review-modal>取消</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="tokenModal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" data-close-token></div>
+    <section class="modal-panel" style="width:min(460px,92vw)">
+      <div class="modal-head">
+        <div><h2>管理员令牌</h2><p>与 ADMIN_TOKEN 环境变量一致；未配置时可留空。</p></div>
+        <button class="icon-btn" type="button" data-close-token>关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label for="tokenInput">X-Admin-Token</label>
+          <input id="tokenInput" type="password" placeholder="输入管理员令牌" autocomplete="off" />
+        </div>
+        <div class="modal-actions">
+          <button id="saveTokenBtn" class="btn btn-primary" type="button">保存并刷新</button>
+          <button id="clearTokenBtn" class="btn btn-ghost" type="button">清除令牌</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+  <script src="/static/admin.js"></script>
+</body>
+</html>
