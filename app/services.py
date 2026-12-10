@@ -3191,8 +3191,7 @@ def dashboard_stats() -> dict[str, Any]:
 
 def init_default_data() -> None:
     """预留初始化钩子：当前不写入演示数据，避免污染真实收录。"""
-    with db() as conn:
-        conn.execute("SELECT 1")
+    return
 
 
 async def reanalyze_event(event_id: int) -> dict[str, Any]:

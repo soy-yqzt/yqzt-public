@@ -505,9 +505,8 @@ def _pg_pool() -> Any:
             min_size=0,
             max_size=4,
             timeout=8,
-            max_idle=60,
+            max_idle=240,
             kwargs={"row_factory": dict_row, "connect_timeout": 5},
-            check=ConnectionPool.check_connection,
             open=True,
         )
     return _PG_POOL
