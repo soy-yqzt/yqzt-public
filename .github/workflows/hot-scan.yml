@@ -1,0 +1,48 @@
+name: Hot Scan Schedule
+
+on:
+  schedule:
+    # 以下均为 UTC 时间，对应北京时间（UTC+8）：
+    # 06:00-11:59 每 2 小时 -> 22:00、00:00、02:00
+    # 12:00-13:59 每 1 小时 -> 04:00、05:00
+    # 14:00-19:59 每 2 小时 -> 06:00、08:00、10:00
+    # 20:00-22:59 每 1 小时 -> 12:00、13:00、14:00
+    # 23:00 与 00:30      -> 15:00、16:30
+    - cron: "0 0,2,4,5,6,8,10,12,13,14,15,22 * * *"
+    - cron: "30 16 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hot-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run hot scan
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          AI_MODE: rule
+          TZ: Asia/Shanghai
+          DATA_DIR: ${{ github.workspace }}/data
+          DB_PATH: ${{ github.workspace }}/data/yqzt.db
+          HOT_ALERT_AUTO_COLLECT: "1"
+          HOT_ALERT_MAX_ARCHIVES: "6"
+          SCRAPE_TIMEOUT: "15"
+          SCRAPE_CONCURRENCY: "2"
+        run: python -m scripts.hot_scan_once
