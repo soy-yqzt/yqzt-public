@@ -559,7 +559,8 @@
           ${items.map((item) => {
             const basis = item.level_basis || [];
             const basisUrl = (basis.find((row) => row && safeUrl(row.url)) || {}).url || "";
-            const original = safeUrl(item.primaryUrl) || safeUrl(basisUrl);
+            const docUrl = ((item.documents || []).find((doc) => doc && safeUrl(doc.url)) || {}).url || "";
+            const original = safeUrl(item.primaryUrl) || safeUrl(basisUrl) || safeUrl(docUrl);
             return `
               <tr>
                 <td>
@@ -614,6 +615,7 @@
     };
     pushLink(item.primaryUrl, item.primaryTitle || "打开原文");
     (item.level_basis || []).forEach((basis) => pushLink(basis && basis.url, basis && (basis.title || basis.source)));
+    (item.documents || []).slice(0, 6).forEach((doc) => pushLink(doc && doc.url, doc && doc.title));
     $("#reviewBasisInfo").innerHTML = esc(hint) + (links.length
       ? `<div class="review-links">${links.map((link) => `<a href="${esc(link.url)}" target="_blank" rel="noopener noreferrer">${esc(link.title)} ↗</a>`).join("")}</div>`
       : "");
