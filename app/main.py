@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import ai, ai_settings, config, grading, services
+from . import ai, ai_settings, config, grading, rules, services
 from .db import init_db
 
 BASE_DIR = config.BASE_DIR
@@ -18,6 +18,7 @@ BASE_DIR = config.BASE_DIR
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    rules.apply()
     ai_settings.apply()
     services.init_default_data()
     services.consolidate_pending_agent_tasks()
@@ -154,6 +155,24 @@ class AdjudicateRequest(BaseModel):
     reason: str
     basis: BasisIn | None = None
     operator: str = "admin"
+
+
+class RulesPayload(BaseModel):
+    thresholds: dict[str, Any] = Field(default_factory=dict)
+    floors: dict[str, Any] = Field(default_factory=dict)
+    blockedSources: list[str] = Field(default_factory=list)
+    blockedKeywords: list[str] = Field(default_factory=list)
+
+
+class EntityProfileRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    category: str = Field(default="celebrity", max_length=30)
+    aliases: list[str] = Field(default_factory=list)
+    market_scope: str = Field(default=config.DEFAULT_MARKET_SCOPE, max_length=20)
+
+
+class EventTagsRequest(BaseModel):
+    tags: list[str] = Field(default_factory=list)
 
 
 @app.get("/")
@@ -400,6 +419,19 @@ async def current_rules(_: None = Depends(require_admin)):
     return grading.rules_config()
 
 
+@app.get("/api/admin/rules/config")
+async def get_rules_config(_: None = Depends(require_admin)):
+    return rules.public_config()
+
+
+@app.put("/api/admin/rules/config")
+async def update_rules_config(body: RulesPayload, _: None = Depends(require_admin)):
+    try:
+        return rules.save_config(body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.get("/api/admin/review-queue")
 async def review_queue(_: None = Depends(require_admin)):
     return {"items": services.review_queue()}
@@ -497,6 +529,24 @@ async def admin_entities(
     return {"items": services.admin_entities(limit), "total": services.count_entities()}
 
 
+@app.post("/api/admin/entities/{entity_id}/profile")
+async def update_entity_profile(
+    entity_id: int, body: EntityProfileRequest, _: None = Depends(require_admin)
+):
+    try:
+        return services.update_entity_profile(
+            entity_id,
+            name=body.name,
+            category=body.category,
+            aliases=body.aliases,
+            market_scope=body.market_scope,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @app.post("/api/admin/entities/batch-collect")
 async def batch_collect(body: BatchCollectRequest, _: None = Depends(require_admin)):
     try:
@@ -560,6 +610,24 @@ async def delete_event(
 ):
     try:
         return services.delete_event(event_id, operator=operator)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/admin/events/{event_id}")
+async def admin_event_detail(event_id: int, _: None = Depends(require_admin)):
+    try:
+        return services.get_event_detail(event_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/admin/events/{event_id}/tags")
+async def update_event_tags(
+    event_id: int, body: EventTagsRequest, _: None = Depends(require_admin)
+):
+    try:
+        return services.update_event_tags(event_id, body.tags)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

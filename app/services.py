@@ -11,7 +11,7 @@ from typing import Any
 
 import sqlite3
 
-from . import ai, config, grading, scrapers
+from . import ai, config, grading, rules, scrapers
 from .db import db, decode_json_fields, j, log_ai_task, log_change, now_iso, pj, today_iso
 from .textutil import (
     authority_of,
@@ -537,6 +537,8 @@ def detect_hot_negative_items(
         title = clean_text(item.get("title") or "")
         if not title:
             continue
+        if rules.is_blocked_title(title, item.get("url"), item.get("source")):
+            continue
         terms = _hot_negative_terms(title)
         if not terms:
             continue
@@ -987,6 +989,9 @@ async def collect_entity(
         aliases_clean = [a for a in (aliases or []) if a]
         for doc in docs:
             is_seed = bool(doc.pop("_seed", False))
+            # 管理后台配置的来源 / 关键词屏蔽规则（如 360 图片聚合页）。
+            if not is_seed and rules.is_blocked_doc(doc):
+                continue
             title_text = clean_text(doc.get("title") or "")
             text = clean_text(title_text + " " + (doc.get("snippet") or ""))
             # 标题必须包含实体名/别名，避免“文中顺带提及”造成误收录。
@@ -1303,7 +1308,9 @@ def _is_trustworthy_basis(item: dict[str, Any]) -> bool:
     text = " ".join(
         str(item.get(key) or "") for key in ("source", "title", "url")
     ).lower()
-    return not any(token.lower() in text for token in _UNTRUSTED_BASIS_TOKENS)
+    if any(token.lower() in text for token in _UNTRUSTED_BASIS_TOKENS):
+        return False
+    return not rules.is_blocked_doc(item)
 
 
 def _basis_has_official_handling(item: dict[str, Any]) -> bool:
@@ -2470,6 +2477,115 @@ def delete_hot_alert(
 # ---------------------------------------------------------------------------
 # 管理端校正
 # ---------------------------------------------------------------------------
+def get_event_detail(event_id: int) -> dict[str, Any]:
+    """管理端事件详情：含正文摘要、原文信源与标签。"""
+    with db() as conn:
+        row = conn.execute(
+            """SELECT e.*, en.name AS entity_name FROM events e
+            JOIN entities en ON en.id=e.entity_id WHERE e.id=?""",
+            (event_id,),
+        ).fetchone()
+        if not row:
+            raise KeyError("事件不存在")
+        event = _event_dict(row)
+        docs = _event_documents(conn, event_id)
+        tag_rows = conn.execute(
+            """SELECT t.name FROM tags t JOIN event_tags et ON et.tag_id=t.id
+            WHERE et.event_id=? ORDER BY t.id""",
+            (event_id,),
+        ).fetchall()
+    event["entityName"] = row["entity_name"]
+    event["documents"] = [
+        {
+            "id": doc.get("id"),
+            "title": doc.get("title") or "",
+            "url": doc.get("url") or "",
+            "source": doc.get("source") or "",
+            "published_at": doc.get("published_at") or "",
+            "snippet": doc.get("snippet") or "",
+            "is_primary": bool(doc.get("is_primary")),
+        }
+        for doc in docs
+    ]
+    event["tags"] = [r["name"] for r in tag_rows]
+    event["levelLabel"] = config.LEVEL_LABELS.get(event.get("level"), event.get("level"))
+    return event
+
+
+def update_event_tags(event_id: int, tags: list[str]) -> dict[str, Any]:
+    """人工改写事件标签（支持任意自定义标签）。"""
+    cleaned: list[str] = []
+    for tag in tags or []:
+        text = clean_text(str(tag))
+        if text and text not in cleaned:
+            cleaned.append(text[:40])
+    with db() as conn:
+        row = conn.execute("SELECT id FROM events WHERE id=?", (event_id,)).fetchone()
+        if not row:
+            raise KeyError("事件不存在")
+        conn.execute("DELETE FROM event_tags WHERE event_id=?", (event_id,))
+        for tag in cleaned:
+            conn.execute(
+                "INSERT OR IGNORE INTO tags(name, category) VALUES (?, 'topic')", (tag,)
+            )
+            tag_row = conn.execute("SELECT id FROM tags WHERE name=?", (tag,)).fetchone()
+            if tag_row:
+                conn.execute(
+                    "INSERT OR IGNORE INTO event_tags(event_id, tag_id) VALUES (?,?)",
+                    (event_id, tag_row["id"]),
+                )
+    return get_event_detail(event_id)
+
+
+def update_entity_profile(
+    entity_id: int,
+    *,
+    name: str | None = None,
+    category: str | None = None,
+    aliases: list[str] | None = None,
+    market_scope: str | None = None,
+) -> dict[str, Any]:
+    """人工补充 / 修改实体档案（名称、类型、别名、市场范围）。"""
+    with db() as conn:
+        row = conn.execute("SELECT * FROM entities WHERE id=?", (entity_id,)).fetchone()
+        if not row:
+            raise KeyError("实体不存在")
+        new_name = clean_text(name) if name is not None else row["name"]
+        if not new_name:
+            raise ValueError("实体名称不能为空")
+        if new_name != row["name"]:
+            duplicate = conn.execute(
+                "SELECT id FROM entities WHERE name=? AND id<>?", (new_name, entity_id)
+            ).fetchone()
+            if duplicate:
+                raise ValueError("已存在同名实体")
+        allowed_categories = {"celebrity", "sports", "ip", "show"}
+        new_category = (category or row["category"] or "celebrity").strip()
+        if new_category not in allowed_categories:
+            new_category = row["category"] or "celebrity"
+        new_scope = (market_scope or row["market_scope"] or config.DEFAULT_MARKET_SCOPE).strip()
+        if new_scope == "overseas_only":
+            new_scope = "global"
+        if new_scope not in config.MARKET_SCOPES:
+            new_scope = row["market_scope"] or config.DEFAULT_MARKET_SCOPE
+        if aliases is None:
+            new_aliases = pj(row["aliases"], [])
+        else:
+            new_aliases = []
+            for alias in aliases:
+                text = clean_text(str(alias))
+                if text and text not in new_aliases:
+                    new_aliases.append(text[:40])
+        conn.execute(
+            """UPDATE entities SET name=?, category=?, aliases=?, market_scope=?,
+            updated_at=? WHERE id=?""",
+            (new_name, new_category, j(new_aliases), new_scope, now_iso(), entity_id),
+        )
+    if new_name != row["name"]:
+        refresh_platform_links(entity_id, new_name)
+    return get_entity_detail(entity_id)
+
+
 def review_queue() -> list[dict[str, Any]]:
     with db() as conn:
         rows = conn.execute(
@@ -2479,13 +2595,35 @@ def review_queue() -> list[dict[str, Any]]:
                OR (e.level IN ('red','orange') AND (e.level_basis IS NULL OR e.level_basis='[]'))
             ORDER BY e.updated_at DESC"""
         ).fetchall()
-    return [
-        {
-            **decode_json_fields(dict(r), EVENT_JSON_FIELDS),
-            "levelLabel": config.LEVEL_LABELS.get(r["level"], r["level"]),
-        }
-        for r in rows
-    ]
+        items = [
+            {
+                **decode_json_fields(dict(r), EVENT_JSON_FIELDS),
+                "levelLabel": config.LEVEL_LABELS.get(r["level"], r["level"]),
+            }
+            for r in rows
+        ]
+        if items:
+            ids = [item["id"] for item in items]
+            placeholders = ",".join("?" for _ in ids)
+            doc_rows = conn.execute(
+                f"""SELECT id, event_id, title, url, source, published_at, is_primary
+                FROM documents WHERE event_id IN ({placeholders})
+                ORDER BY is_primary DESC, authority DESC, id ASC""",
+                ids,
+            ).fetchall()
+            by_event: dict[int, list[dict[str, Any]]] = {}
+            for row in doc_rows:
+                by_event.setdefault(row["event_id"], []).append(dict(row))
+            for item in items:
+                docs = by_event.get(item["id"], [])
+                item["documents"] = docs
+                primary = next(
+                    (doc for doc in docs if _usable_url(doc.get("url")) and not rules.is_blocked_doc(doc)),
+                    None,
+                )
+                item["primaryUrl"] = (primary or {}).get("url") or ""
+                item["primaryTitle"] = (primary or {}).get("title") or ""
+    return items
 
 
 def _ai_task_dict(row: sqlite3.Row) -> dict[str, Any]:

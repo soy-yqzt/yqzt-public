@@ -15,6 +15,9 @@
     reviewItems: [],
     reviewEvent: null,
     entityTotal: 0,
+    rules: null,
+    eventDetail: null,
+    editEntity: null,
   };
 
   const LEVEL_LABEL = { red: "红·重大", orange: "橙·较大", yellow: "黄·关注", blue: "蓝·常规" };
@@ -52,6 +55,18 @@
   function levelBadge(level) {
     const cls = ["red", "orange", "yellow", "blue"].includes(level) ? level : "none";
     return `<span class="level-badge level-${cls}">${esc(LEVEL_SHORT[level] || "未定级")}</span>`;
+  }
+
+  function safeUrl(url) {
+    const text = String(url == null ? "" : url).trim();
+    return /^https?:\/\//i.test(text) ? text : "";
+  }
+
+  function splitList(value) {
+    return String(value || "")
+      .split(/[\r\n,，;；]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
   }
 
   function statusPill(status) {
@@ -157,6 +172,7 @@
     else if (tab === "ai-config") loadAiConfig();
     else if (tab === "hot") loadHot();
     else if (tab === "review") loadReview();
+    else if (tab === "rules") loadRules();
     else loadEntities();
   }
 
@@ -207,6 +223,7 @@
         <td>
           <div class="row-actions">
             <button class="btn btn-ghost" type="button" data-view-entity="${entity.id}">舆情详情</button>
+            <button class="btn btn-ghost" type="button" data-edit-entity="${entity.id}">编辑档案</button>
             <button class="btn btn-ghost" type="button" data-level-entity="${entity.id}">修改定级</button>
             <button class="btn btn-danger" type="button" data-delete-entity="${entity.id}">删除</button>
           </div>
@@ -253,6 +270,7 @@
         <td>${(event.documents || []).length} 个信源 · ${(event.level_basis || []).length} 条依据</td>
         <td>
           <div class="row-actions">
+            <button class="btn btn-ghost" type="button" data-view-event="${event.id}">查看详情</button>
             <button class="btn btn-danger" type="button" data-delete-event="${event.id}">删除事件</button>
           </div>
         </td>
@@ -277,18 +295,157 @@
     }
   }
 
+  async function deleteEventById(eventId, title) {
+    if (!window.confirm(`确认删除事件「${title}」？相关信源与定级依据将一并删除。`)) return;
+    try {
+      const updated = await api(`/api/admin/events/${eventId}`, { method: "DELETE" });
+      closeEventDetail();
+      toast("舆情事件已删除并重新计算实体等级", "ok");
+      await loadEntities();
+      if (currentTab() === "review") await loadReview();
+      if (state.currentDetail && updated.id === state.currentDetail.id) {
+        state.currentDetail = updated;
+        renderEntityDetail();
+      }
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
   async function deleteEvent(eventId) {
     const detail = state.currentDetail;
     if (!detail) return;
     const event = (detail.events || []).find((item) => item.id === Number(eventId));
     if (!event) return;
-    if (!window.confirm(`确认删除事件「${event.title}」？相关信源与定级依据将一并删除。`)) return;
+    await deleteEventById(eventId, event.title);
+  }
+
+  // ------------------------------------------------------------------
+  // entity profile editing
+  // ------------------------------------------------------------------
+  function openEntityEditModal(entity) {
+    if (!entity) return;
+    state.editEntity = entity;
+    $("#editEntityName").value = entity.name || "";
+    $("#editEntityCategory").value = entity.category || "celebrity";
+    $("#editEntityScope").value = entity.market_scope === "global" ? "global" : "domestic";
+    $("#editEntityAliases").value = (entity.aliases || []).join(", ");
+    $("#entityEditHint").textContent = `实体 #${entity.id} · 可补充别名、调整类型与市场范围`;
+    $("#entityEditModal").classList.remove("hidden");
+  }
+
+  function closeEntityEditModal() {
+    $("#entityEditModal").classList.add("hidden");
+    state.editEntity = null;
+  }
+
+  async function saveEntityProfile() {
+    const entity = state.editEntity;
+    if (!entity) return;
+    const payload = {
+      name: $("#editEntityName").value.trim(),
+      category: $("#editEntityCategory").value,
+      market_scope: $("#editEntityScope").value,
+      aliases: splitList($("#editEntityAliases").value),
+    };
+    if (!payload.name) { toast("实体名称不能为空", "error"); return; }
     try {
-      const updated = await api(`/api/admin/events/${eventId}`, { method: "DELETE" });
-      state.currentDetail = updated;
+      const detail = await api(`/api/admin/entities/${entity.id}/profile`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      closeEntityEditModal();
+      state.currentDetail = detail;
       renderEntityDetail();
-      toast("舆情事件已删除并重新计算实体等级", "ok");
+      $("#entityDetailPanel").classList.remove("hidden");
+      toast(`「${detail.name}」档案已更新`, "ok");
       await loadEntities();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // event detail / tags
+  // ------------------------------------------------------------------
+  async function openEventDetail(eventId) {
+    try {
+      const detail = await api(`/api/admin/events/${eventId}`);
+      state.eventDetail = detail;
+      renderEventDetail();
+      $("#eventDetailModal").classList.remove("hidden");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  function eventDocHtml(doc) {
+    const url = safeUrl(doc.url);
+    const title = doc.title || "（无标题）";
+    const meta = [doc.source || "", formatTime(doc.published_at, true), doc.is_primary ? "主信源" : ""]
+      .filter(Boolean).join(" · ");
+    const metaHtml = meta ? `<span class="cell-sub">${esc(meta)}</span>` : "";
+    if (!url) {
+      return `<div class="event-doc"><span class="event-doc-title">${esc(title)}</span>${metaHtml}</div>`;
+    }
+    return `<a class="event-doc" href="${esc(url)}" target="_blank" rel="noopener noreferrer">
+      <span class="event-doc-title">${esc(title)}</span>
+      ${metaHtml}
+      <span class="event-doc-link">打开原文 ↗</span>
+    </a>`;
+  }
+
+  function renderEventDetail() {
+    const detail = state.eventDetail;
+    if (!detail) return;
+    $("#eventDetailTitle").textContent = detail.title || "事件详情";
+    $("#eventDetailMeta").textContent = [
+      detail.entityName || "",
+      LEVEL_LABEL[detail.level] || "未定级",
+      formatTime(detail.occurred_at || detail.first_seen_at, true),
+      `${(detail.documents || []).length} 个信源`,
+    ].filter(Boolean).join(" · ");
+    $("#eventDetailSummary").textContent = detail.summary || "暂无事件摘要。";
+    const docs = detail.documents || [];
+    $("#eventDetailDocs").innerHTML = docs.length
+      ? docs.map(eventDocHtml).join("")
+      : `<div class="hint">暂无原文信源。</div>`;
+    const basis = (detail.level_basis || []).filter((item) => item && item.title);
+    $("#eventDetailBasis").innerHTML = basis.length
+      ? basis.map((item) => eventDocHtml({
+          title: item.title,
+          url: item.url,
+          source: item.source,
+          published_at: item.date,
+        })).join("")
+      : `<div class="hint">暂无定级依据。</div>`;
+    $("#eventTagsInput").value = (detail.tags || []).join(", ");
+  }
+
+  function closeEventDetail() {
+    $("#eventDetailModal").classList.add("hidden");
+    state.eventDetail = null;
+  }
+
+  async function saveEventTags() {
+    const detail = state.eventDetail;
+    if (!detail) return;
+    try {
+      const updated = await api(`/api/admin/events/${detail.id}/tags`, {
+        method: "POST",
+        body: JSON.stringify({ tags: splitList($("#eventTagsInput").value) }),
+      });
+      state.eventDetail = updated;
+      renderEventDetail();
+      if (state.currentDetail && state.currentDetail.events) {
+        const target = state.currentDetail.events.find((item) => item.id === updated.id);
+        if (target) {
+          target.tags = updated.tags;
+          renderEntityDetail();
+        }
+      }
+      if (currentTab() === "review") await loadReview();
+      toast("事件标签已保存", "ok");
     } catch (err) {
       toast(err.message, "error");
     }
@@ -401,6 +558,8 @@
         <tbody>
           ${items.map((item) => {
             const basis = item.level_basis || [];
+            const basisUrl = (basis.find((row) => row && safeUrl(row.url)) || {}).url || "";
+            const original = safeUrl(item.primaryUrl) || safeUrl(basisUrl);
             return `
               <tr>
                 <td>
@@ -413,6 +572,9 @@
                 <td>${formatTime(item.updated_at)}</td>
                 <td>
                   <div class="row-actions">
+                    ${original
+                      ? `<a class="btn btn-ghost" href="${esc(original)}" target="_blank" rel="noopener noreferrer">打开原文</a>`
+                      : `<button class="btn btn-ghost" type="button" disabled title="暂无可用原文链接">打开原文</button>`}
                     <button class="btn btn-primary" type="button" data-review-event="${item.id}">判定归档</button>
                     <button class="btn btn-ghost" type="button" data-review-entity="${item.entity_id}">查看档案</button>
                     <button class="btn btn-danger" type="button" data-review-delete="${item.id}">删除事件</button>
@@ -438,9 +600,23 @@
     $("#reviewBasisDate").value = (item.evidence_at || "").slice(0, 10)
       || new Date().toISOString().slice(0, 10);
     const count = (item.level_basis || []).length;
-    $("#reviewBasisInfo").textContent = count
+    const hint = count
       ? `该事件已有 ${count} 条定级依据；如需沿用可直接判定归档，也可补充新依据。`
       : "该事件尚无定级依据；判定为红色 / 橙色时必须填写依据标题与来源或链接。";
+    const links = [];
+    const seenLinks = new Set();
+    const pushLink = (url, title) => {
+      const target = safeUrl(url);
+      if (target && !seenLinks.has(target)) {
+        seenLinks.add(target);
+        links.push({ url: target, title: title || "打开原文" });
+      }
+    };
+    pushLink(item.primaryUrl, item.primaryTitle || "打开原文");
+    (item.level_basis || []).forEach((basis) => pushLink(basis && basis.url, basis && (basis.title || basis.source)));
+    $("#reviewBasisInfo").innerHTML = esc(hint) + (links.length
+      ? `<div class="review-links">${links.map((link) => `<a href="${esc(link.url)}" target="_blank" rel="noopener noreferrer">${esc(link.title)} ↗</a>`).join("")}</div>`
+      : "");
     $("#reviewModal").classList.remove("hidden");
   }
 
@@ -483,6 +659,90 @@
     } catch (err) {
       toast(err.message, "error");
     }
+  }
+
+  // ------------------------------------------------------------------
+  // rules revision
+  // ------------------------------------------------------------------
+  async function loadRules() {
+    try {
+      const data = await api("/api/admin/rules/config");
+      state.rules = data;
+      renderRules();
+    } catch (err) {
+      $("#rulesHint").textContent = `规则加载失败：${err.message}`;
+    }
+  }
+
+  function renderRules() {
+    const data = state.rules;
+    if (!data) return;
+    const thresholds = data.thresholds || {};
+    const floors = data.floors || {};
+    $("#ruleBlockedSources").value = (data.blockedSources || []).join("\n");
+    $("#ruleBlockedKeywords").value = (data.blockedKeywords || []).join("\n");
+    $("#ruleRed").value = thresholds.red ?? 70;
+    $("#ruleOrange").value = thresholds.orange ?? 42;
+    $("#ruleYellow").value = thresholds.yellow ?? 20;
+    $("#floorNationalHeat").value = floors.nationalHeat ?? 20;
+    $("#floorSeriousAllegation").value = floors.seriousAllegation ?? 42;
+    $("#floorOfficialAcademic").value = floors.officialAcademic ?? 42;
+    $("#floorUnclarifiedRumor").value = floors.unclarifiedRumor ?? 20;
+    $("#floorOfficialAction").value = floors.officialAction ?? 42;
+    $("#ruleMeta").textContent = `规则版本 ${data.ruleVersion || "—"} · `
+      + `${data.source === "database" ? "已保存自定义规则" : "默认规则"}`
+      + (data.updatedAt ? ` · 最近保存 ${formatTime(data.updatedAt)}` : "");
+    $("#rulesHint").textContent = "";
+  }
+
+  function rulesPayload() {
+    return {
+      thresholds: {
+        red: Number($("#ruleRed").value),
+        orange: Number($("#ruleOrange").value),
+        yellow: Number($("#ruleYellow").value),
+      },
+      floors: {
+        nationalHeat: Number($("#floorNationalHeat").value),
+        seriousAllegation: Number($("#floorSeriousAllegation").value),
+        officialAcademic: Number($("#floorOfficialAcademic").value),
+        unclarifiedRumor: Number($("#floorUnclarifiedRumor").value),
+        officialAction: Number($("#floorOfficialAction").value),
+      },
+      blockedSources: splitList($("#ruleBlockedSources").value),
+      blockedKeywords: splitList($("#ruleBlockedKeywords").value),
+    };
+  }
+
+  async function saveRules() {
+    try {
+      const data = await api("/api/admin/rules/config", {
+        method: "PUT",
+        body: JSON.stringify(rulesPayload()),
+      });
+      state.rules = data;
+      renderRules();
+      $("#rulesHint").textContent = "规则已保存并立即生效";
+      toast("规则已保存并立即生效", "ok");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  function resetRulesForm() {
+    const defaults = state.rules && state.rules.defaults;
+    if (!defaults) return;
+    $("#ruleBlockedSources").value = (defaults.blockedSources || []).join("\n");
+    $("#ruleBlockedKeywords").value = (defaults.blockedKeywords || []).join("\n");
+    $("#ruleRed").value = defaults.thresholds.red;
+    $("#ruleOrange").value = defaults.thresholds.orange;
+    $("#ruleYellow").value = defaults.thresholds.yellow;
+    $("#floorNationalHeat").value = defaults.floors.nationalHeat;
+    $("#floorSeriousAllegation").value = defaults.floors.seriousAllegation;
+    $("#floorOfficialAcademic").value = defaults.floors.officialAcademic;
+    $("#floorUnclarifiedRumor").value = defaults.floors.unclarifiedRumor;
+    $("#floorOfficialAction").value = defaults.floors.officialAction;
+    $("#rulesHint").textContent = "已填入默认值，点击「保存规则」后生效";
   }
 
   // ------------------------------------------------------------------
@@ -898,6 +1158,8 @@
     $("#clearTokenBtn").addEventListener("click", clearToken);
     $$("[data-close-token]").forEach((el) => el.addEventListener("click", closeTokenModal));
     $$("[data-close-level]").forEach((el) => el.addEventListener("click", closeLevelModal));
+    $$("[data-close-entity-edit]").forEach((el) => el.addEventListener("click", closeEntityEditModal));
+    $$("[data-close-event-detail]").forEach((el) => el.addEventListener("click", closeEventDetail));
 
     $("#adminTabs").addEventListener("click", (event) => {
       const btn = event.target.closest("[data-tab]");
@@ -918,6 +1180,8 @@
     $("#entityRows").addEventListener("click", (event) => {
       const viewBtn = event.target.closest("[data-view-entity]");
       if (viewBtn) { openEntityDetail(Number(viewBtn.dataset.viewEntity)); return; }
+      const editBtn = event.target.closest("[data-edit-entity]");
+      if (editBtn) { openEntityEditModal(findEntity(editBtn.dataset.editEntity)); return; }
       const levelBtn = event.target.closest("[data-level-entity]");
       if (levelBtn) { openLevelModal(findEntity(levelBtn.dataset.levelEntity)); return; }
       const deleteBtn = event.target.closest("[data-delete-entity]");
@@ -925,11 +1189,18 @@
     });
 
     $("#entityEventRows").addEventListener("click", (event) => {
+      const viewBtn = event.target.closest("[data-view-event]");
+      if (viewBtn) { openEventDetail(Number(viewBtn.dataset.viewEvent)); return; }
       const btn = event.target.closest("[data-delete-event]");
       if (btn) deleteEvent(Number(btn.dataset.deleteEvent));
     });
 
     $("#entityDetailPanel").addEventListener("click", (event) => {
+      const editBtn = event.target.closest("#detailEditBtn");
+      if (editBtn && state.currentDetail) {
+        openEntityEditModal(state.currentDetail);
+        return;
+      }
       const levelBtn = event.target.closest("#detailLevelBtn");
       if (levelBtn && state.currentDetail) {
         openLevelModal(state.currentDetail);
@@ -938,6 +1209,14 @@
       const deleteBtn = event.target.closest("#detailDeleteBtn");
       if (deleteBtn && state.currentDetail) deleteEntity(state.currentDetail.id);
     });
+
+    $("#saveEntityProfileBtn").addEventListener("click", saveEntityProfile);
+    $("#saveEventTagsBtn").addEventListener("click", saveEventTags);
+    $("#deleteEventBtn").addEventListener("click", () => {
+      if (state.eventDetail) deleteEventById(state.eventDetail.id, state.eventDetail.title);
+    });
+    $("#saveRulesBtn").addEventListener("click", saveRules);
+    $("#resetRulesBtn").addEventListener("click", resetRulesForm);
 
     $("#saveAiConfig").addEventListener("click", saveAiConfig);
     $("#testAiConfig").addEventListener("click", testAiConfig);
@@ -973,6 +1252,8 @@
       closeLevelModal();
       closeReviewModal();
       closeTokenModal();
+      closeEntityEditModal();
+      closeEventDetail();
     });
   }
 

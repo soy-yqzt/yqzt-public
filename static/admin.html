@@ -26,6 +26,7 @@
   <nav class="admin-tabs" id="adminTabs">
     <button class="admin-tab active" type="button" data-tab="entities">实体管理</button>
     <button class="admin-tab" type="button" data-tab="review">待复核判定</button>
+    <button class="admin-tab" type="button" data-tab="rules">规则修订</button>
     <button class="admin-tab" type="button" data-tab="ai">AI 总量监测</button>
     <button class="admin-tab" type="button" data-tab="ai-config">AI 接入</button>
     <button class="admin-tab" type="button" data-tab="hot">热搜监测与配置</button>
@@ -69,7 +70,7 @@
               <option value="blue">蓝色</option>
             </select>
           </div>
-          <div class="admin-table-wrap">
+          <div class="admin-table-wrap admin-entity-scroll">
             <table class="admin-table">
               <thead>
                 <tr>
@@ -96,6 +97,7 @@
             <span id="detailMeta" class="hint"></span>
           </div>
           <div class="row-actions">
+            <button id="detailEditBtn" class="btn btn-ghost" type="button">编辑档案</button>
             <button id="detailLevelBtn" class="btn btn-ghost" type="button">修改定级</button>
             <button id="detailDeleteBtn" class="btn btn-danger" type="button">删除实体</button>
             <button id="closeEntityDetail" class="btn btn-ghost" type="button">返回列表</button>
@@ -130,6 +132,55 @@
         <div id="reviewSummary" class="admin-note">正在加载待复核队列…</div>
         <div id="reviewTable" class="admin-table-wrap"></div>
       </section>
+    </section>
+
+    <section class="admin-tab-panel hidden" data-panel="rules">
+      <div class="admin-grid-2">
+        <section class="panel admin-card">
+          <div class="panel-head">
+            <div>
+              <h2>收录规则</h2>
+              <span class="hint">保存后立即生效；定时热搜扫描、手动收录与重新分析都会读取同一份规则</span>
+            </div>
+          </div>
+          <div class="field">
+            <label for="ruleBlockedSources">屏蔽来源（每行一个，匹配来源 / 链接 / 标题）</label>
+            <textarea id="ruleBlockedSources" class="admin-batch-input rule-textarea" placeholder="image.so.com&#10;360图片"></textarea>
+          </div>
+          <div class="field">
+            <label for="ruleBlockedKeywords">屏蔽关键词（每行一个，匹配热搜与新闻标题）</label>
+            <textarea id="ruleBlockedKeywords" class="admin-batch-input rule-textarea" placeholder="例如：抽奖、广告"></textarea>
+          </div>
+          <p class="hint">命中屏蔽来源或关键词的检索结果不会建档。例如保留「360图片 / image.so.com」可阻止图片聚合页被误当成舆情事件。</p>
+        </section>
+        <section class="panel admin-card">
+          <div class="panel-head">
+            <div>
+              <h2>判定规则</h2>
+              <span id="ruleMeta" class="hint">加载中…</span>
+            </div>
+          </div>
+          <div class="rule-field-grid">
+            <div class="field"><label for="ruleRed">红色阈值（≥）</label><input id="ruleRed" type="number" min="1" max="100" /></div>
+            <div class="field"><label for="ruleOrange">橙色阈值（≥）</label><input id="ruleOrange" type="number" min="1" max="100" /></div>
+            <div class="field"><label for="ruleYellow">黄色阈值（≥）</label><input id="ruleYellow" type="number" min="1" max="100" /></div>
+          </div>
+          <h3 class="rule-subtitle">保底分</h3>
+          <div class="rule-field-grid">
+            <div class="field"><label for="floorNationalHeat">全国热议</label><input id="floorNationalHeat" type="number" min="0" max="100" /></div>
+            <div class="field"><label for="floorSeriousAllegation">严重指控</label><input id="floorSeriousAllegation" type="number" min="0" max="100" /></div>
+            <div class="field"><label for="floorOfficialAcademic">官方通报 / 学术</label><input id="floorOfficialAcademic" type="number" min="0" max="100" /></div>
+            <div class="field"><label for="floorUnclarifiedRumor">未澄清传闻</label><input id="floorUnclarifiedRumor" type="number" min="0" max="100" /></div>
+            <div class="field"><label for="floorOfficialAction">官方处置</label><input id="floorOfficialAction" type="number" min="0" max="100" /></div>
+          </div>
+          <p class="hint">阈值需满足 0 &lt; 黄色 &lt; 橙色 &lt; 红色 ≤ 100。修改只影响此后新分析或重新分析的事件。</p>
+        </section>
+      </div>
+      <div class="admin-form-row">
+        <button id="saveRulesBtn" class="btn btn-primary" type="button">保存规则</button>
+        <button id="resetRulesBtn" class="btn btn-ghost" type="button">恢复默认</button>
+        <span id="rulesHint" class="hint"></span>
+      </div>
     </section>
 
     <section class="admin-tab-panel hidden" data-panel="ai">
@@ -313,6 +364,77 @@
         <div class="modal-actions">
           <button id="saveReviewBtn" class="btn btn-primary" type="button">确认判定并归档</button>
           <button class="btn btn-ghost" type="button" data-close-review-modal>取消</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="entityEditModal" class="modal hidden admin-level-modal" aria-hidden="true">
+    <div class="modal-backdrop" data-close-entity-edit></div>
+    <section class="modal-panel">
+      <div class="modal-head">
+        <div><h2>编辑实体档案</h2><p id="entityEditHint">修改名称、类型、别名与市场范围</p></div>
+        <button class="icon-btn" type="button" data-close-entity-edit>关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="field"><label for="editEntityName">名称</label><input id="editEntityName" type="text" /></div>
+        <div class="admin-grid-2">
+          <div class="field">
+            <label for="editEntityCategory">类型</label>
+            <select id="editEntityCategory">
+              <option value="celebrity">艺人 / 名人</option>
+              <option value="sports">体育明星</option>
+              <option value="ip">知名 IP</option>
+              <option value="show">节目 / 剧集</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="editEntityScope">市场范围</label>
+            <select id="editEntityScope">
+              <option value="domestic">境内</option>
+              <option value="global">境内外</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="editEntityAliases">别名（逗号或换行分隔）</label>
+          <textarea id="editEntityAliases" class="admin-batch-input rule-textarea" placeholder="本名, 英文名, 常用昵称"></textarea>
+        </div>
+        <div class="modal-actions">
+          <button id="saveEntityProfileBtn" class="btn btn-primary" type="button">保存档案</button>
+          <button class="btn btn-ghost" type="button" data-close-entity-edit>取消</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="eventDetailModal" class="modal hidden admin-level-modal" aria-hidden="true">
+    <div class="modal-backdrop" data-close-event-detail></div>
+    <section class="modal-panel modal-wide">
+      <div class="modal-head">
+        <div><h2 id="eventDetailTitle">事件详情</h2><p id="eventDetailMeta"></p></div>
+        <button class="icon-btn" type="button" data-close-event-detail>关闭</button>
+      </div>
+      <div class="modal-body">
+        <div id="eventDetailSummary" class="admin-note"></div>
+        <div class="event-section">
+          <strong>原文信源</strong>
+          <div id="eventDetailDocs" class="event-doc-list"></div>
+        </div>
+        <div class="event-section">
+          <strong>定级依据</strong>
+          <div id="eventDetailBasis" class="event-doc-list"></div>
+        </div>
+        <div class="event-section">
+          <label for="eventTagsInput"><strong>事件标签</strong></label>
+          <div class="admin-form-row">
+            <input id="eventTagsInput" type="text" placeholder="多个标签用逗号分隔，如：税务, 官方通报" />
+            <button id="saveEventTagsBtn" class="btn btn-ghost" type="button">保存标签</button>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button id="deleteEventBtn" class="btn btn-danger" type="button">删除事件</button>
+          <button class="btn btn-ghost" type="button" data-close-event-detail>关闭</button>
         </div>
       </div>
     </section>

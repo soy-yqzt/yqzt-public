@@ -12,7 +12,7 @@ import asyncio
 import json
 import sys
 
-from app import config, services
+from app import config, rules, services
 from app.db import init_db
 
 
@@ -25,6 +25,7 @@ async def _run() -> int:
         return 2
 
     init_db()
+    rules.apply()
     result = await services.scan_hot(trigger="scheduled")
 
     pending = list(services._HOT_ALERT_TASKS)
