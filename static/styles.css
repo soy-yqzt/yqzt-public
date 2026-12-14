@@ -441,7 +441,7 @@ a:hover { text-decoration: underline; }
 .fact-list { margin: 8px 0 0; padding-left: 18px; color: var(--ink-2); font-size: 12px; }
 
 /* ------------------------------ logs ------------------------------ */
-.log-list { display: flex; flex-direction: column; gap: 8px; }
+.log-list { display: flex; flex-direction: column; gap: 8px; max-height: 380px; overflow-y: auto; padding-right: 4px; }
 .log-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 9px; background: #f9fafb; border: 1px solid #f2f4f7; font-size: 12px; }
 .log-row .log-time { color: var(--muted); min-width: 136px; }
 .log-row .log-reason { color: var(--ink-2); }
@@ -669,7 +669,7 @@ a:hover { text-decoration: underline; }
 .hot-alert-banner h2 { margin: 3px 0 0; font-size: 18px; letter-spacing: -.01em; }
 .hot-alert-meta { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
 .hot-alert-actions { display: flex; gap: 8px; }
-.hot-alert-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.hot-alert-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; max-height: 420px; overflow-y: auto; padding-right: 4px; }
 .hot-alert-item {
   display: flex;
   align-items: flex-start;

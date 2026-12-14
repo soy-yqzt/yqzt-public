@@ -300,7 +300,8 @@
     try {
       const updated = await api(`/api/admin/events/${eventId}`, { method: "DELETE" });
       closeEventDetail();
-      toast("舆情事件已删除并重新计算实体等级", "ok");
+      const levelLabel = LEVEL_LABEL[updated.overall_level] || "未定级";
+      toast(`舆情事件已删除，实体等级已重新计算为「${levelLabel}」`, "ok");
       await loadEntities();
       if (currentTab() === "review") await loadReview();
       if (state.currentDetail && updated.id === state.currentDetail.id) {
@@ -457,7 +458,8 @@
     if (!window.confirm(`确认删除事件「${item.title}」？删除后会同步从「${item.entity_name}」档案中移除并重新计算等级。`)) return;
     try {
       const updated = await api(`/api/admin/events/${eventId}`, { method: "DELETE" });
-      toast("事件已删除，实体档案与等级已同步更新", "ok");
+      const levelLabel = LEVEL_LABEL[updated.overall_level] || "未定级";
+      toast(`事件已删除，「${item.entity_name}」等级已重新计算为「${levelLabel}」`, "ok");
       await Promise.all([loadReview(), loadEntities()]);
       if (state.currentDetail && state.currentDetail.id === updated.id) {
         state.currentDetail = updated;

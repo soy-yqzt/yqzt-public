@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>舆情侦探 · 管理后台</title>
-  <link rel="stylesheet" href="/static/styles.css" />
-  <link rel="stylesheet" href="/static/admin.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.2.3-20261214" />
+  <link rel="stylesheet" href="/static/admin.css?v=3.2.3-20261214" />
 </head>
 <body>
   <header class="topbar">
@@ -130,7 +130,7 @@
           <button id="reloadReview" class="btn btn-ghost" type="button">刷新队列</button>
         </div>
         <div id="reviewSummary" class="admin-note">正在加载待复核队列…</div>
-        <div id="reviewTable" class="admin-table-wrap"></div>
+        <div id="reviewTable" class="admin-table-wrap admin-scroll-list"></div>
       </section>
     </section>
 
@@ -207,7 +207,7 @@
       </div>
       <section class="panel admin-card" style="margin-top:16px">
         <h2>最近 AI 调用</h2>
-        <div id="aiRecent" class="admin-table-wrap"></div>
+        <div id="aiRecent" class="admin-table-wrap admin-scroll-list"></div>
       </section>
     </section>
 
@@ -289,11 +289,11 @@
           </div>
           <button id="reloadHotAlerts" class="btn btn-ghost" type="button">刷新</button>
         </div>
-        <div id="hotAlerts" class="admin-table-wrap"><div class="hint">暂无负面舆情提示。</div></div>
+        <div id="hotAlerts" class="admin-table-wrap admin-scroll-list"><div class="hint">暂无负面舆情提示。</div></div>
       </section>
       <section class="panel admin-card" style="margin-top:16px">
         <h2>抓取历史</h2>
-        <div id="hotScanHistory" class="admin-table-wrap"></div>
+        <div id="hotScanHistory" class="admin-table-wrap admin-scroll-list"></div>
       </section>
     </section>
   </main>
@@ -471,6 +471,6 @@
   </div>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="/static/admin.js"></script>
+  <script src="/static/admin.js?v=3.2.3-20261214"></script>
 </body>
 </html>
