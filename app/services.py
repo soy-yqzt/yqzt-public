@@ -60,9 +60,56 @@ def get_entity(entity_id: int) -> dict[str, Any] | None:
         return _entity_dict(conn.execute("SELECT * FROM entities WHERE id=?", (entity_id,)).fetchone())
 
 
+def _aliases_of(row: Any) -> list[str]:
+    return [clean_text(alias) for alias in pj(row["aliases"], []) if clean_text(alias)]
+
+
 def get_entity_by_name(name: str) -> dict[str, Any] | None:
     with db() as conn:
         return _entity_dict(conn.execute("SELECT * FROM entities WHERE name=?", (name.strip(),)).fetchone())
+
+
+def get_entity_by_name_or_alias(name: str) -> dict[str, Any] | None:
+    """按实体名或已配置别名查找，避免别名被重复建档。"""
+    text = clean_text(name)
+    if not text:
+        return None
+    with db() as conn:
+        row = conn.execute("SELECT * FROM entities WHERE name=?", (text,)).fetchone()
+        if row:
+            return _entity_dict(row)
+        for candidate in conn.execute("SELECT * FROM entities ORDER BY id").fetchall():
+            if text in _aliases_of(candidate):
+                return _entity_dict(candidate)
+    return None
+
+
+def alias_name_map() -> dict[str, str]:
+    """别名 -> 主实体名映射（用于热搜候选合并）。"""
+    with db() as conn:
+        rows = conn.execute("SELECT name, aliases FROM entities ORDER BY id").fetchall()
+    mapping: dict[str, str] = {}
+    for row in rows:
+        name = clean_text(row["name"])
+        for alias in _aliases_of(row):
+            if alias and alias != name:
+                mapping.setdefault(alias, name)
+    return mapping
+
+
+def _canonicalize_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    mapping = alias_name_map()
+    result: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for candidate in candidates:
+        canonical = mapping.get(clean_text(candidate.get("entity_name")), candidate.get("entity_name"))
+        item = candidate if canonical == candidate.get("entity_name") else {**candidate, "entity_name": canonical}
+        key = (canonical, item.get("title") or "")
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(item)
+    return result
 
 
 def list_entities(limit: int = 100) -> list[dict[str, Any]]:
@@ -91,7 +138,14 @@ def create_or_get_entity(
         market_scope = config.DEFAULT_MARKET_SCOPE
     with db() as conn:
         row = conn.execute("SELECT * FROM entities WHERE name=?", (name,)).fetchone()
+        if not row:
+            for candidate in conn.execute("SELECT * FROM entities ORDER BY id").fetchall():
+                if name in _aliases_of(candidate):
+                    row = candidate
+                    break
         if row:
+            if name != row["name"] and name not in _aliases_of(row):
+                aliases = [name, *aliases]
             if category and category != row["category"]:
                 conn.execute("UPDATE entities SET category=? WHERE id=?", (category, row["id"]))
             if market_scope and market_scope != row["market_scope"]:
@@ -509,6 +563,10 @@ def extract_entity_from_title(title: str) -> dict[str, Any]:
 async def extract_hot_entity(title: str) -> dict[str, Any]:
     """提取并（API 模式下）用 AI 校验候选实体是否确为名人/IP。"""
     result = extract_entity_from_title(title)
+    if result.get("entity"):
+        canonical = alias_name_map().get(clean_text(result["entity"]))
+        if canonical:
+            result["entity"] = canonical
     if not result.get("entity") or config.AI_MODE != "api" or not config.AI_ENABLED:
         return result
     verdict = await ai.validate_hot_entities([{
@@ -576,6 +634,7 @@ def recognize_hot_entities(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """为热搜条目识别候选实体，供“以此收录”直接使用；每条热搜最多一个候选。"""
     results: list[dict[str, Any]] = []
     seen_titles: set[str] = set()
+    mapping = alias_name_map()
     for item in items or []:
         title = clean_text(item.get("title") or "")
         if not title or title in seen_titles:
@@ -584,6 +643,7 @@ def recognize_hot_entities(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         name = extracted.get("entity") or ""
         if not name:
             continue
+        name = mapping.get(name, name)
         seen_titles.add(title)
         results.append({
             "title": title,
@@ -1810,6 +1870,7 @@ async def scan_hot(
                     for candidate in relaxed_candidates
                     if verdicts.get(candidate["entity_name"], True)
                 ]
+        candidates = _canonicalize_candidates(candidates)
         stats["aiValidation"] = ai_validation.get("status")
         stats["candidateCount"] = len(candidates)
         with db() as conn:
@@ -2357,7 +2418,14 @@ async def archive_hot_alert(alert_id: int) -> dict[str, Any] | None:
             "UPDATE hot_alerts SET status='collecting', error='', updated_at=? WHERE id=?",
             (now_iso(), alert_id),
         )
-    entity = get_entity_by_name(alert["entity_name"])
+    entity = get_entity_by_name_or_alias(alert["entity_name"])
+    if entity and entity.get("name") and entity["name"] != alert["entity_name"]:
+        with db() as conn:
+            conn.execute(
+                "UPDATE hot_alerts SET entity_name=?, updated_at=? WHERE id=?",
+                (entity["name"], now_iso(), alert_id),
+            )
+        alert["entity_name"] = entity["name"]
     if not entity:
         try:
             entity = create_or_get_entity(
@@ -2584,6 +2652,184 @@ def update_entity_profile(
     if new_name != row["name"]:
         refresh_platform_links(entity_id, new_name)
     return get_entity_detail(entity_id)
+
+
+def _merge_entity_rows(conn: sqlite3.Connection, source: Any, target: Any) -> None:
+    """把别名重复实体并入主实体，保留事件、信源与依据。"""
+    sid, tid = int(source["id"]), int(target["id"])
+    events = conn.execute("SELECT * FROM events WHERE entity_id=? ORDER BY id", (sid,)).fetchall()
+    for event in events:
+        eid = int(event["id"])
+        existing = conn.execute(
+            "SELECT id FROM events WHERE entity_id=? AND fingerprint=?",
+            (tid, event["fingerprint"]),
+        ).fetchone()
+        keep_id = int(existing["id"]) if existing else eid
+        if existing:
+            for tag_row in conn.execute(
+                "SELECT tag_id FROM event_tags WHERE event_id=?", (eid,)
+            ).fetchall():
+                conn.execute(
+                    "INSERT OR IGNORE INTO event_tags(event_id, tag_id) VALUES(?,?)",
+                    (keep_id, tag_row["tag_id"]),
+                )
+        else:
+            conn.execute("UPDATE events SET entity_id=? WHERE id=?", (tid, eid))
+        for doc in conn.execute("SELECT * FROM documents WHERE event_id=?", (eid,)).fetchall():
+            duplicate = conn.execute(
+                "SELECT id FROM documents WHERE entity_id=? AND url=? AND title=? AND id<>?",
+                (tid, doc["url"], doc["title"], doc["id"]),
+            ).fetchone()
+            if duplicate:
+                conn.execute("DELETE FROM documents WHERE id=?", (doc["id"],))
+            else:
+                conn.execute(
+                    "UPDATE documents SET event_id=?, entity_id=? WHERE id=?",
+                    (keep_id, tid, doc["id"]),
+                )
+        conn.execute(
+            "UPDATE level_basis SET entity_id=?, event_id=? WHERE event_id=?",
+            (tid, keep_id, eid),
+        )
+        conn.execute(
+            "UPDATE level_change_log SET entity_id=?, event_id=? WHERE event_id=?",
+            (tid, keep_id, eid),
+        )
+        conn.execute(
+            "UPDATE ai_tasks SET entity_id=?, event_id=? WHERE event_id=?",
+            (tid, keep_id, eid),
+        )
+        if existing:
+            conn.execute("DELETE FROM events WHERE id=?", (eid,))
+        count = conn.execute(
+            "SELECT COUNT(*) AS c FROM documents WHERE event_id=?", (keep_id,)
+        ).fetchone()["c"]
+        conn.execute(
+            "UPDATE events SET source_count=?, updated_at=? WHERE id=?",
+            (count, now_iso(), keep_id),
+        )
+    for table in ("level_basis", "level_change_log", "ai_tasks", "corrections"):
+        conn.execute(f"UPDATE {table} SET entity_id=? WHERE entity_id=?", (tid, sid))
+    override = conn.execute(
+        "SELECT 1 FROM entity_level_override WHERE entity_id=?", (sid,)
+    ).fetchone()
+    if override:
+        if conn.execute(
+            "SELECT 1 FROM entity_level_override WHERE entity_id=?", (tid,)
+        ).fetchone():
+            conn.execute("DELETE FROM entity_level_override WHERE entity_id=?", (sid,))
+        else:
+            conn.execute(
+                "UPDATE entity_level_override SET entity_id=? WHERE entity_id=?", (tid, sid)
+            )
+    for row in conn.execute(
+        "SELECT * FROM platform_status WHERE entity_id=?", (sid,)
+    ).fetchall():
+        duplicate = conn.execute(
+            "SELECT id FROM platform_status WHERE entity_id=? AND platform=?",
+            (tid, row["platform"]),
+        ).fetchone()
+        if duplicate:
+            conn.execute("DELETE FROM platform_status WHERE id=?", (row["id"],))
+        else:
+            conn.execute("UPDATE platform_status SET entity_id=? WHERE id=?", (tid, row["id"]))
+    conn.execute(
+        "UPDATE hot_alerts SET entity_id=?, entity_name=? WHERE entity_id=?",
+        (tid, target["name"], sid),
+    )
+    aliases = set(_aliases_of(target)) | set(_aliases_of(source)) | {clean_text(source["name"])}
+    aliases.discard(clean_text(target["name"]))
+    conn.execute(
+        "UPDATE entities SET aliases=?, updated_at=? WHERE id=?",
+        (j(sorted(aliases)), now_iso(), tid),
+    )
+    conn.execute("DELETE FROM entities WHERE id=?", (sid,))
+    recalc_entity(conn, tid)
+
+
+def merge_alias_duplicates() -> list[dict[str, Any]]:
+    """启动时合并“实体名恰好是另一实体别名”的重复档案（幂等）。"""
+    merged: list[dict[str, Any]] = []
+    with db() as conn:
+        rows = conn.execute("SELECT * FROM entities ORDER BY id").fetchall()
+        alias_owner: dict[str, list[Any]] = {}
+        for row in rows:
+            name = clean_text(row["name"])
+            for alias in _aliases_of(row):
+                if alias and alias != name:
+                    alias_owner.setdefault(alias, []).append(row)
+        for row in rows:
+            name = clean_text(row["name"])
+            owners = [item for item in alias_owner.get(name, []) if item["id"] != row["id"]]
+            if len(owners) != 1:
+                continue
+            target = owners[0]
+            alive = conn.execute("SELECT 1 FROM entities WHERE id=?", (row["id"],)).fetchone()
+            target_alive = conn.execute(
+                "SELECT 1 FROM entities WHERE id=?", (target["id"],)
+            ).fetchone()
+            if not alive or not target_alive:
+                continue
+            _merge_entity_rows(conn, row, target)
+            merged.append({"from": name, "to": clean_text(target["name"])})
+    return merged
+
+
+def reconcile_red_flag_events() -> int:
+    """一次性校正历史 R6：缺少纪检监察证据的行政处罚事件改判为 R2 / 橙色。"""
+    updated = 0
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT e.*, en.name AS entity_name, en.market_scope AS entity_market_scope,
+            en.category AS entity_category FROM events e
+            JOIN entities en ON en.id=e.entity_id
+            WHERE e.red_flag='R6'"""
+        ).fetchall()
+    for row in rows:
+        facts = pj(row["facts"], {})
+        if not isinstance(facts, dict) or not any(
+            facts.get(key) for key in ("A", "B", "C", "level_basis", "red_flags", "red_flag_candidates")
+        ):
+            continue
+        entity = {
+            "name": row["entity_name"],
+            "market_scope": row["entity_market_scope"],
+            "category": row["entity_category"],
+        }
+        try:
+            result = grading.evaluate_level(entity, facts)
+        except Exception:  # noqa: BLE001 - 单条历史数据异常不影响启动
+            continue
+        if result.get("redFlag") == "R6":
+            continue
+        with db() as conn:
+            conn.execute(
+                """UPDATE events SET level=?, level_score=?, red_flag=?, eval_status=?,
+                tainted=?, tainted_basis=?, matched_rules=?, score_breakdown=?,
+                rule_version=?, updated_at=? WHERE id=?""",
+                (
+                    result["level"], result["levelScore"], result["redFlag"],
+                    result["evalStatus"], 1 if result["tainted"] else 0,
+                    result["taintedBasis"], j(result["matchedRules"]),
+                    j(result["scoreBreakdown"]), result["ruleVersion"], now_iso(), row["id"],
+                ),
+            )
+            log_change(
+                conn,
+                entity_id=row["entity_id"],
+                event_id=row["id"],
+                from_level=row["level"],
+                to_level=result["level"],
+                from_score=row["level_score"],
+                to_score=result["levelScore"],
+                action="reconcile_red_flag",
+                red_flag=result["redFlag"],
+                reason="区分纪检监察通报与行政处罚",
+                rule_version=result["ruleVersion"],
+            )
+            recalc_entity(conn, row["entity_id"])
+        updated += 1
+    return updated
 
 
 def review_queue() -> list[dict[str, Any]]:

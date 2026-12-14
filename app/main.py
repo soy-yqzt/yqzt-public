@@ -19,6 +19,8 @@ BASE_DIR = config.BASE_DIR
 async def lifespan(app: FastAPI):
     init_db()
     rules.apply()
+    services.merge_alias_duplicates()
+    services.reconcile_red_flag_events()
     ai_settings.apply()
     services.init_default_data()
     services.consolidate_pending_agent_tasks()
@@ -162,6 +164,7 @@ class RulesPayload(BaseModel):
     floors: dict[str, Any] = Field(default_factory=dict)
     blockedSources: list[str] = Field(default_factory=list)
     blockedKeywords: list[str] = Field(default_factory=list)
+    terms: dict[str, Any] = Field(default_factory=dict)
 
 
 class EntityProfileRequest(BaseModel):

@@ -676,6 +676,28 @@
     }
   }
 
+  function renderRuleTerms(terms) {
+    const groups = { A: [], B: [], C: [] };
+    Object.keys(terms || {}).forEach((code) => {
+      const item = terms[code] || {};
+      const group = groups[item.group] ? item.group : "A";
+      groups[group].push({ code, ...item });
+    });
+    const groupLabel = { A: "事件性质", B: "处置后果", C: "传播影响" };
+    $("#ruleTermsEditor").innerHTML = ["A", "B", "C"].map((group) => {
+      if (!groups[group].length) return "";
+      const cards = groups[group].map((item) => `
+        <div class="rule-term-card">
+          <div class="rule-term-head">
+            <strong><span class="rule-term-code">${esc(item.code)}</span>${esc(item.label || "")}</strong>
+            <label class="hint">分值 <input type="number" min="-20" max="100" data-term-score="${esc(item.code)}" value="${esc(item.score)}" /></label>
+          </div>
+          <textarea class="admin-batch-input" data-term-terms="${esc(item.code)}" placeholder="多个关键词用逗号或换行分隔">${esc((item.terms || []).join(", "))}</textarea>
+        </div>`).join("");
+      return `<div class="rule-term-group"><h3 class="rule-subtitle">${group} · ${groupLabel[group]}</h3>${cards}</div>`;
+    }).join("");
+  }
+
   function renderRules() {
     const data = state.rules;
     if (!data) return;
@@ -691,6 +713,7 @@
     $("#floorOfficialAcademic").value = floors.officialAcademic ?? 42;
     $("#floorUnclarifiedRumor").value = floors.unclarifiedRumor ?? 20;
     $("#floorOfficialAction").value = floors.officialAction ?? 42;
+    renderRuleTerms(data.terms || {});
     $("#ruleMeta").textContent = `规则版本 ${data.ruleVersion || "—"} · `
       + `${data.source === "database" ? "已保存自定义规则" : "默认规则"}`
       + (data.updatedAt ? ` · 最近保存 ${formatTime(data.updatedAt)}` : "");
@@ -713,6 +736,19 @@
       },
       blockedSources: splitList($("#ruleBlockedSources").value),
       blockedKeywords: splitList($("#ruleBlockedKeywords").value),
+      terms: (() => {
+        const terms = {};
+        $$("[data-term-terms]").forEach((el) => {
+          const code = el.dataset.termTerms;
+          const scoreInput = $(`[data-term-score="${code}"]`);
+          const score = Number(scoreInput ? scoreInput.value : 0);
+          terms[code] = {
+            terms: splitList(el.value),
+            score: Number.isFinite(score) ? score : 0,
+          };
+        });
+        return terms;
+      })(),
     };
   }
 
@@ -744,6 +780,7 @@
     $("#floorOfficialAcademic").value = defaults.floors.officialAcademic;
     $("#floorUnclarifiedRumor").value = defaults.floors.unclarifiedRumor;
     $("#floorOfficialAction").value = defaults.floors.officialAction;
+    renderRuleTerms(defaults.terms || (state.rules && state.rules.termDefaults) || {});
     $("#rulesHint").textContent = "已填入默认值，点击「保存规则」后生效";
   }
 

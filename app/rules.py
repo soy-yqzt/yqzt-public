@@ -9,10 +9,32 @@ import copy
 import re
 from typing import Any
 
-from . import grading
+from . import config, grading
 from .db import db, j, now_iso, pj
 
 _SETTING_KEY = "rules.config"
+
+_TERM_GROUP_ATTR = {
+    "A": ("NEGATIVE_TERMS", "A_RANGES"),
+    "B": ("ACTION_TERMS", "B_RANGES"),
+    "C": ("SPREAD_TERMS", "C_RANGES"),
+}
+_DEFAULT_RANGES = {
+    "A": copy.deepcopy(grading.A_RANGES),
+    "B": copy.deepcopy(grading.B_RANGES),
+    "C": copy.deepcopy(grading.C_RANGES),
+}
+_DEFAULT_BASE_SCORE = dict(grading.BASE_SCORE)
+_DEFAULT_TERM_RULES: dict[str, dict[str, Any]] = {}
+for _group, (_terms_attr, _ranges_attr) in _TERM_GROUP_ATTR.items():
+    for _code, _terms in getattr(config, _terms_attr).items():
+        _low, _high, _label = getattr(grading, _ranges_attr).get(_code, (0, 0, _code))
+        _DEFAULT_TERM_RULES[_code] = {
+            "group": _group,
+            "label": _label,
+            "terms": list(_terms),
+            "score": int(_DEFAULT_BASE_SCORE.get(_code, _low)),
+        }
 
 _DEFAULT_BLOCKED_SOURCES = [
     "image.so.com",
@@ -39,6 +61,7 @@ _DEFAULTS: dict[str, Any] = {
     },
     "blockedSources": list(_DEFAULT_BLOCKED_SOURCES),
     "blockedKeywords": [],
+    "terms": copy.deepcopy(_DEFAULT_TERM_RULES),
 }
 
 _ACTIVE: dict[str, Any] = copy.deepcopy(_DEFAULTS)
@@ -85,6 +108,17 @@ def _merge(raw: Any) -> dict[str, Any]:
         data["blockedSources"] = _normalize_list(raw.get("blockedSources"))
     if "blockedKeywords" in raw:
         data["blockedKeywords"] = _normalize_list(raw.get("blockedKeywords"))
+    raw_terms = raw.get("terms") if isinstance(raw.get("terms"), dict) else {}
+    for code, item in data["terms"].items():
+        incoming = raw_terms.get(code)
+        if not isinstance(incoming, dict):
+            continue
+        if "terms" in incoming:
+            item["terms"] = _normalize_list(incoming.get("terms"))
+        try:
+            item["score"] = int(incoming.get("score", item["score"]))
+        except (TypeError, ValueError):
+            pass
     return data
 
 
@@ -96,6 +130,11 @@ def _validate(data: dict[str, Any]) -> dict[str, Any]:
     for key, value in data["floors"].items():
         if not (0 <= value <= 100):
             raise ValueError(f"保底分 {key} 需在 0-100 之间")
+    for code, item in data["terms"].items():
+        if not (-20 <= item["score"] <= 100):
+            raise ValueError(f"判断词 {code} 的分值需在 -20-100 之间")
+        if any(len(term) > 30 for term in item["terms"]):
+            raise ValueError(f"判断词 {code} 存在过长关键词（单个不超过 30 字）")
     return data
 
 
@@ -116,12 +155,30 @@ def load() -> dict[str, Any]:
     return _merge(pj(row["value"], {}))
 
 
+def _apply_terms(terms: dict[str, dict[str, Any]]) -> None:
+    for code, item in terms.items():
+        group = item.get("group")
+        if group not in _TERM_GROUP_ATTR:
+            continue
+        terms_attr, ranges_attr = _TERM_GROUP_ATTR[group]
+        getattr(config, terms_attr)[code] = list(item.get("terms") or [])
+        score = int(item.get("score") or 0)
+        grading.BASE_SCORE[code] = score
+        default_low, default_high, label = _DEFAULT_RANGES[group].get(
+            code, (0, 0, item.get("label") or code)
+        )
+        getattr(grading, ranges_attr)[code] = (
+            min(default_low, score), max(default_high, score), label
+        )
+
+
 def apply() -> dict[str, Any]:
-    """把数据库中的规则写入运行时（grading 阈值 / 保底分）。"""
+    """把数据库中的规则写入运行时（阈值 / 保底分 / 判断词库）。"""
     global _ACTIVE
     data = _validate(load())
     grading.THRESHOLDS.update(data["thresholds"])
     grading.FLOORS.update(data["floors"])
+    _apply_terms(data["terms"])
     _ACTIVE = data
     return data
 
@@ -129,6 +186,7 @@ def apply() -> dict[str, Any]:
 def public_config() -> dict[str, Any]:
     data = copy.deepcopy(_ACTIVE)
     data["defaults"] = defaults()
+    data["termDefaults"] = copy.deepcopy(_DEFAULT_TERM_RULES)
     data["ruleVersion"] = grading.RULE_VERSION
     data["source"] = "default"
     data["updatedAt"] = None

@@ -176,6 +176,16 @@
           <p class="hint">阈值需满足 0 &lt; 黄色 &lt; 橙色 &lt; 红色 ≤ 100。修改只影响此后新分析或重新分析的事件。</p>
         </section>
       </div>
+      <section class="panel admin-card rule-terms-panel">
+        <div class="panel-head">
+          <div>
+            <h2>级别判断词与分值</h2>
+            <span class="hint">A=事件性质，B=处置后果，C=传播影响；关键词用逗号或换行分隔，分值为 AI 未给出分数时的基础分</span>
+          </div>
+        </div>
+        <div id="ruleTermsEditor" class="rule-terms-grid"></div>
+        <p class="hint">修改关键词会影响后续规则兜底分析与重新分析；如需恢复原始词库，点击下方「恢复默认」。</p>
+      </section>
       <div class="admin-form-row">
         <button id="saveRulesBtn" class="btn btn-primary" type="button">保存规则</button>
         <button id="resetRulesBtn" class="btn btn-ghost" type="button">恢复默认</button>

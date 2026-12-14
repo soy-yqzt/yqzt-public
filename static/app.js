@@ -31,9 +31,9 @@
   const RED_FLAG_LABEL = {
     R1: "境内司法判决有罪",
     R2: "境内行政处罚",
-    R3: "政治立场实锤 + 作品下架 / 封杀",
+    R3: "政治立场实锤 + 平台下架",
     R4: "辱华 / 歧视内容 + 官媒点名",
-    R5: "官媒点名 + 行业抵制 + 作品下架",
+    R5: "官媒点名 + 行业抵制 + 平台下架",
     R6: "纪检监察通报严重违纪违法",
   };
   const STATUS_CLASS = {
@@ -78,8 +78,11 @@
     const badges = [];
     if (event.eval_status === "pending_review") badges.push('<span class="badge badge-pending">待复核</span>');
     if (event.cleared) badges.push('<span class="badge badge-cleared">已澄清 / 胜诉</span>');
-    if (event.tainted) badges.push('<span class="badge badge-tainted">内部合规标记</span>');
-    if (event.red_flag) badges.push(`<span class="badge badge-tainted">红线 ${esc(event.red_flag)} · ${esc(RED_FLAG_LABEL[event.red_flag] || "官方定性")}</span>`);
+    if (event.tainted) badges.push('<span class="badge badge-tainted">高风险标记</span>');
+    if (event.red_flag) {
+      const prefix = event.level === "red" ? "红线" : "风险";
+      badges.push(`<span class="badge badge-tainted">${prefix} ${esc(event.red_flag)} · ${esc(RED_FLAG_LABEL[event.red_flag] || "官方定性")}</span>`);
+    }
     const ai = event.ai_status || "pending";
     if (ai === "ai") badges.push('<span class="badge badge-ai">AI 分析</span>');
     else if (ai === "pending_agent") badges.push('<span class="badge badge-pending">AI 待处理</span>');
@@ -825,7 +828,7 @@
       state.detail = detail;
       renderDetail(detail);
       await loadEntities();
-      toast(tainted ? "已标记内部合规风险" : "已撤销劣迹标记", "ok");
+      toast(tainted ? "已标记高风险" : "已撤销高风险标记", "ok");
     } catch (err) {
       toast(err.message, "error");
     }

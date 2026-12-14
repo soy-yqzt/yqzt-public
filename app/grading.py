@@ -72,9 +72,9 @@ BASE_SCORE = {
 RED_FLAGS = {
     "R1": "境内司法判决有罪",
     "R2": "境内税务/公安/文旅等行政处罚",
-    "R3": "政治立场实锤+作品下架或官方封杀",
+    "R3": "政治立场实锤+平台下架",
     "R4": "本人发布/转发辱华或种族歧视内容+官媒点名",
-    "R5": "官媒集中点名+行业全面抵制+作品全网下架",
+    "R5": "官媒集中点名+行业全面抵制+平台下架",
     "R6": "纪检监察等官方通报严重违纪违法",
 }
 
@@ -386,6 +386,7 @@ def _fact_risk_signals(facts: dict[str, Any]) -> dict[str, bool]:
         "drug_confirmed", "corruption_confirmed", "sexual_conviction",
         "serious_economic_conviction", "severe_violence_conviction",
         "tax_confirmed", "prostitution_confirmed", "political_confirmed",
+        "discipline_inspection", "administrative_penalty",
     ):
         merged[key] = bool(evidence_only.get(key))
     return merged
@@ -483,6 +484,65 @@ def _is_overseas_tax(entity: dict[str, Any] | None, facts: dict[str, Any]) -> bo
     return any(word in text for word in _OVERSEAS_TAX_MARKERS)
 
 
+def _signal_red_flag(
+    signals: dict[str, bool], *, overseas_tax: bool = False
+) -> str | None:
+    """按“已核实信号”选择红标类型，严格区分纪律审查与行政处罚。"""
+    if signals.get("discipline_inspection") or signals.get("corruption_confirmed"):
+        return "R6"
+    if signals.get("political_confirmed"):
+        return "R3"
+    if signals.get("tax_confirmed") and not overseas_tax:
+        return "R2"
+    if signals.get("prostitution_confirmed"):
+        return "R2"
+    if signals.get("administrative_penalty") and not overseas_tax:
+        return "R2"
+    if (
+        signals.get("drug_confirmed")
+        or signals.get("sexual_conviction")
+        or signals.get("serious_economic_conviction")
+        or signals.get("severe_violence_conviction")
+        or signals.get("conviction")
+    ):
+        return "R1"
+    return None
+
+
+def _refine_red_flags(
+    flags: list[dict[str, Any]],
+    signals: dict[str, bool],
+    facts: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """校正 AI / 规则给出的红标：无纪检监察证据时 R6 降为行政处罚 R2。"""
+    discipline = bool(signals.get("discipline_inspection"))
+    administrative = bool(signals.get("administrative_penalty"))
+    confirmed = any(
+        signals.get(key)
+        for key in (
+            "drug_confirmed", "sexual_conviction", "serious_economic_conviction",
+            "severe_violence_conviction", "tax_confirmed", "prostitution_confirmed",
+        )
+    )
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in flags:
+        code = str(item.get("code") or "").upper()
+        reason = str(item.get("reason") or "")
+        if code == "R6" and not discipline:
+            if administrative or "行政处罚" in reason or "罚款" in reason or "追缴" in reason:
+                code, reason = "R2", "境内行政处罚"
+            else:
+                continue
+        if code == "R1" and administrative and not confirmed and not signals.get("conviction"):
+            code, reason = "R2", "境内行政处罚"
+        if code in seen:
+            continue
+        seen.add(code)
+        result.append({**item, "code": code, "reason": reason})
+    return result
+
+
 def _policy_result(
     level: str,
     facts: dict[str, Any],
@@ -497,19 +557,12 @@ def _policy_result(
         basis_ok = has_valid_basis(facts["level_basis"], level)
     red_flag = None
     if level == "red":
-        veto_flag = next(
-            (
-                flag for key, flag in VETO_SIGNALS.items()
-                if signals.get(key) and not (key == "tax_confirmed" and overseas_tax)
-            ),
-            None,
-        )
-        if signals.get("corruption"):
-            red_flag = "R6"
-        elif veto_flag:
-            red_flag = veto_flag
-        else:
-            red_flag = "R1"
+        red_flag = _signal_red_flag(signals, overseas_tax=overseas_tax) or "R1"
+    elif level == "orange":
+        # 橙色事件若确有行政处罚证据，展示 R2，避免与“严重违纪违法”混淆。
+        red_flag = _signal_red_flag(signals, overseas_tax=overseas_tax)
+        if red_flag not in {"R2", "R3"}:
+            red_flag = None
     tainted_basis = None
     if level == "red" and facts["level_basis"]:
         first = facts["level_basis"][0]
@@ -560,6 +613,7 @@ def evaluate_level(
     signals = _fact_risk_signals(facts)
     overseas_tax = _is_overseas_tax(entity, facts)
     raw_red_flags = _valid_red_flags(facts)
+    raw_red_flags = _refine_red_flags(raw_red_flags, signals, facts)
     # 核查表口径下，只有重大刑事/职务犯罪直接定红；
     # 行政处罚、税务、政治争议、行业抵制等归入橙色，由就业策略层降级。
     red_flags = [x for x in raw_red_flags if x["code"] in {"R1", "R6"}]
@@ -832,9 +886,9 @@ def _cross_event_red_flag(active: list[dict[str, Any]]) -> dict[str, Any] | None
     boycott = any(f.get("hasIndustryBoycott") for f in flags)
     official = any(f.get("hasOfficialMediaNaming") for f in flags)
     if political and works_removed:
-        return {"code": "R3", "reason": "政治立场实锤+作品下架/官方封杀"}
+        return {"code": "R3", "reason": "政治立场实锤+平台下架"}
     if official and boycott and works_removed:
-        return {"code": "R5", "reason": "官媒点名+行业抵制+作品下架"}
+        return {"code": "R5", "reason": "官媒点名+行业抵制+平台下架"}
     return None
 
 

@@ -295,6 +295,20 @@ def detect_risk_signals(text: str) -> dict[str, bool]:
     corruption_confirmed = corruption and (
         conviction or has("双开", "开除党籍", "纪委监委", "监察调查", "政务处分", "通报")
     )
+    # 纪检监察通报的“严重违纪违法”与普通行政处罚必须分开：
+    # 只有纪检/监委/纪委等纪律审查口径才触发 R6，罚款/追缴/行政拘留等属于 R2。
+    discipline_inspection = has(
+        "纪检监察", "纪委监委", "纪委", "监委", "纪律审查", "监察调查",
+        "审查调查", "严重违纪违法", "双开", "开除党籍", "政务处分", "留置",
+    )
+    administrative_penalty = bool(
+        re.search(
+            r"(?:行政处罚|处罚决定|处罚通报|处罚结果|罚款|罚金|追缴|没收违法所得"
+            r"|行政拘留|吊销|责令停业|警告|(?<!刑事)处罚)",
+            combined,
+        )
+        and not has("无行政处罚", "未受处罚", "不予处罚", "撤销处罚", "处罚撤销")
+    )
     serious_economic = has(
         "操纵证券市场", "财务造假", "组织、领导传销", "传销活动", "开设赌场",
         "集资诈骗", "非法吸收公众存款", "内幕交易", "销售有毒有害食品",
@@ -363,6 +377,8 @@ def detect_risk_signals(text: str) -> dict[str, bool]:
         "sexual_conviction": sexual and conviction,
         "corruption": corruption,
         "corruption_confirmed": corruption_confirmed,
+        "discipline_inspection": discipline_inspection,
+        "administrative_penalty": administrative_penalty,
         "serious_economic": serious_economic,
         "serious_economic_conviction": serious_economic and conviction,
         "severe_violence": severe_violence,
@@ -648,11 +664,11 @@ def build_heuristic_facts(
         ]):
             red_flags.append({"code": "R2", "reason": "境内行政处罚", "evidence_ids": [b["id"] for b in domestic_penalties][:2], "confidence": 0.72})
         if political and (works_removed or _has_any(strong_text, ["封杀", "官方封杀"])):
-            red_flags.append({"code": "R3", "reason": "政治立场实锤+作品下架/官方封杀", "evidence_ids": (domestic_red_basis or red_basis)[:2], "confidence": 0.7})
+            red_flags.append({"code": "R3", "reason": "政治立场实锤+平台下架", "evidence_ids": (domestic_red_basis or red_basis)[:2], "confidence": 0.7})
         if insult and official_media:
             red_flags.append({"code": "R4", "reason": "辱华/歧视内容+官媒点名", "evidence_ids": (domestic_red_basis or red_basis)[:2], "confidence": 0.7})
         if official_media and boycott and works_removed:
-            red_flags.append({"code": "R5", "reason": "官媒点名+行业抵制+作品下架", "evidence_ids": (domestic_red_basis or red_basis)[:3], "confidence": 0.7})
+            red_flags.append({"code": "R5", "reason": "官媒点名+行业抵制+平台下架", "evidence_ids": (domestic_red_basis or red_basis)[:3], "confidence": 0.7})
         if discipline:
             red_flags.append({"code": "R6", "reason": "纪检监察通报严重违纪违法", "evidence_ids": (domestic_red_basis or red_basis)[:2], "confidence": 0.72})
 
