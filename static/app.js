@@ -1302,6 +1302,10 @@
       toast("未检测到 JSON 对象，请检查粘贴内容", "error");
       return;
     }
+    if (!output.includes("events") && !output.includes("facts")) {
+      toast("未检测到 events/facts 字段，请粘贴完整 JSON 结果", "error");
+      return;
+    }
     // 不在前端做严格 JSON.parse：模型输出可能带代码块、反引号或尾逗号，
     // 统一交给后端修复与校验，避免误报“JSON 格式错误”。
     try {

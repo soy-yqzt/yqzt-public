@@ -15,6 +15,11 @@ from typing import Any
 
 from openai import AsyncOpenAI
 
+try:
+    from json_repair import repair_json
+except ImportError:  # pragma: no cover - 依赖缺失时退化为内置修复
+    repair_json = None
+
 from . import config
 from .textutil import clean_text, parse_date
 
@@ -161,6 +166,17 @@ def _parse_json(text: str) -> dict[str, Any]:
             return json.loads(candidate, strict=False)
         except json.JSONDecodeError as exc:
             last_error = exc
+    # 少数模型输出中文引号、未加引号的键等非标准 JSON，用宽松解析器兜底。
+    if repair_json is not None:
+        for candidate in candidates:
+            if not candidate.strip():
+                continue
+            try:
+                value = repair_json(candidate, return_objects=True)
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(value, dict) and ("events" in value or "facts" in value):
+                return value
     # 少数模型输出 Python 字面量风格的单引号 JSON。
     for candidate in candidates:
         try:
@@ -169,9 +185,10 @@ def _parse_json(text: str) -> dict[str, Any]:
             continue
         if isinstance(value, dict):
             return value
+    snippet = _extract_json_object(text).replace("\n", " ")[:160]
     raise ValueError(
-        "AI 返回的 JSON 格式错误，已尝试自动修复代码块、尾逗号与 URL 逗号问题；"
-        f"原始错误：{last_error}"
+        "AI 返回的 JSON 格式错误，已尝试自动修复代码块、中文引号、尾逗号、"
+        f"URL 逗号与缺失逗号；原始错误：{last_error}；片段：{snippet}"
     )
 
 
