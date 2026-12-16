@@ -130,6 +130,7 @@ class PlatformRequest(BaseModel):
 
 class HotScanRequest(BaseModel):
     ai_recognize: bool = False
+    source_keys: list[str] | None = None
 
 
 class HotExtractRequest(BaseModel):
@@ -359,7 +360,9 @@ async def hot_alerts(limit: int = Query(default=20, ge=1, le=100)):
 @app.post("/api/hot/scan")
 async def hot_scan(body: HotScanRequest, _: None = Depends(require_admin)):
     try:
-        return await services.scan_hot(ai_recognize=body.ai_recognize)
+        return await services.scan_hot(
+            ai_recognize=body.ai_recognize, source_keys=body.source_keys
+        )
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"热搜抓取失败：{exc}") from exc
 

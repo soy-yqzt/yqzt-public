@@ -309,6 +309,56 @@ async def weibo_hot(client: httpx.AsyncClient) -> list[dict[str, Any]]:
     return results
 
 
+async def weibo_ent_hot(client: httpx.AsyncClient) -> list[dict[str, Any]]:
+    meta = config.SOURCES["weibo_ent"]
+    errors: list[str] = []
+    for url in [meta["url"], *(meta.get("fallback_urls") or [])]:
+        try:
+            response = await _get(
+                client, url, headers={"Referer": "https://tophub.app/"}
+            )
+        except SourceError as exc:
+            errors.append(f"{url}: {exc}")
+            continue
+        soup = BeautifulSoup(response.text, "html.parser")
+        table = None
+        for block in soup.select("div.jc.rank-all-item"):
+            classes = block.get("class") or []
+            if "history-content" in classes or "snapshot-content" in classes:
+                continue
+            table = block.select_one("table.table")
+            if table:
+                break
+        results = []
+        for index, row in enumerate(table.select("tr") if table else [], start=1):
+            cells = row.find_all("td")
+            if len(cells) < 3:
+                continue
+            link = cells[1].find("a")
+            if not link:
+                continue
+            title = clean_text(link.get_text(" ", strip=True))
+            if not title:
+                continue
+            rank_text = re.sub(r"[^\d]", "", cells[0].get_text(strip=True))
+            results.append(_doc(
+                title=title,
+                url=link.get("href") or f"https://s.weibo.com/weibo?q={quote(title)}",
+                source="微博文娱榜",
+                snippet="",
+                source_type="hot",
+                extra={
+                    "rank": int(rank_text) if rank_text else index,
+                    "hot_score": clean_text(cells[2].get_text(strip=True)),
+                    "board": "微博文娱榜",
+                },
+            ))
+        if results:
+            return results
+        errors.append(f"{url}: 未解析到微博文娱榜数据")
+    raise SourceError("微博文娱榜数据为空；" + " | ".join(errors))
+
+
 async def zhihu_hot(client: httpx.AsyncClient) -> list[dict[str, Any]]:
     response = await _get(
         client,
@@ -443,6 +493,7 @@ async def scan_hot_boards(enabled_keys: list[str] | None = None) -> dict[str, An
         "toutiao_hot": toutiao_hot,
         "bilibili_hot": bilibili_hot,
         "weibo": weibo_hot,
+        "weibo_ent": weibo_ent_hot,
         "zhihu": zhihu_hot,
         "douyin": douyin_hot,
         "xiaohongshu": xiaohongshu_hot,

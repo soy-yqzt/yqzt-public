@@ -1752,7 +1752,7 @@ def _heuristic_hot_entities(items: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 
 IMPLEMENTED_HOT_SOURCES = [
-    "weibo", "zhihu", "douyin", "xiaohongshu",
+    "weibo", "weibo_ent", "zhihu", "douyin", "xiaohongshu",
     "baidu_hot", "toutiao_hot", "bilibili_hot",
 ]
 

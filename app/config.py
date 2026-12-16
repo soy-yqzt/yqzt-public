@@ -193,6 +193,17 @@ SOURCES = {
         "default_interval": 5,
         "note": "免费公开镜像（codelife），无需登录",
     },
+    "weibo_ent": {
+        "name": "微博文娱榜",
+        "tier": "hot",
+        "url": "https://tophub.app/n/3QeLwJEd7k",
+        "available": True,
+        "default_interval": 5,
+        "note": "公开镜像（今日热榜），无需登录，刷新频率与微博热搜一致",
+        "fallback_urls": [
+            "https://tophub.today/n/3QeLwJEd7k",
+        ],
+    },
     "zhihu": {
         "name": "知乎热榜",
         "tier": "hot",
