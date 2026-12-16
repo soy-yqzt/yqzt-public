@@ -7,6 +7,7 @@ AI 只输出事实候选，最终等级由 grading.py 计算。
 """
 from __future__ import annotations
 
+import ast
 import json
 import re
 import time
@@ -111,18 +112,67 @@ def status() -> dict[str, Any]:
     }
 
 
+def _repair_json_text(text: str) -> str:
+    """修复模型常见的 JSON 小瑕疵，尽量兼容 TRAE Agent 回填内容。"""
+    # URL 被反引号包裹时先去掉反引号。
+    text = text.replace("`", "")
+    # 尾逗号：{"a":1,} / [1,2,]
+    text = re.sub(r",\s*([}\]])", r"\1", text)
+    # 逗号误写进 url/link 字符串： "url":"https://x,"date":"..." → "url":"https://x","date":"..."
+    text = re.sub(
+        r'("(?:url|link)"\s*:\s*"[^"\n]*?),\s*("(?=[A-Za-z_]))',
+        r'\1",\2',
+        text,
+    )
+    # 缺失逗号：常见于两个属性之间只有空格/换行。
+    text = re.sub(
+        r'(?<=["}\]])(?=\s*"[A-Za-z_][\w-]*"\s*:)',
+        ",",
+        text,
+    )
+    return text
+
+
+def _extract_json_object(text: str) -> str:
+    start = text.find("{")
+    end = text.rfind("}")
+    if start >= 0 and end > start:
+        return text[start:end + 1]
+    return text
+
+
 def _parse_json(text: str) -> dict[str, Any]:
     text = (text or "").strip()
-    text = re.sub(r"^```(?:json)?\s*", "", text)
-    text = re.sub(r"\s*```$", "", text)
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        start = text.find("{")
-        end = text.rfind("}")
-        if start >= 0 and end > start:
-            return json.loads(text[start:end + 1])
-        raise
+    if not text:
+        raise ValueError("AI 返回内容为空")
+    text = text.lstrip("\ufeff")
+    text = re.sub(r"```[a-zA-Z]*", "", text).replace("```", "")
+    text = re.sub(r"[\u200b-\u200d\ufeff]", "", text)
+    candidates = [text]
+    if "{" in text:
+        candidates.append(_extract_json_object(text))
+    for candidate in list(candidates):
+        candidates.append(_repair_json_text(candidate))
+    last_error: Exception | None = None
+    for candidate in candidates:
+        if not candidate.strip():
+            continue
+        try:
+            return json.loads(candidate, strict=False)
+        except json.JSONDecodeError as exc:
+            last_error = exc
+    # 少数模型输出 Python 字面量风格的单引号 JSON。
+    for candidate in candidates:
+        try:
+            value = ast.literal_eval(candidate)
+        except (ValueError, SyntaxError):
+            continue
+        if isinstance(value, dict):
+            return value
+    raise ValueError(
+        "AI 返回的 JSON 格式错误，已尝试自动修复代码块、尾逗号与 URL 逗号问题；"
+        f"原始错误：{last_error}"
+    )
 
 
 def _materials(docs: list[dict[str, Any]]) -> str:
@@ -135,6 +185,14 @@ def _materials(docs: list[dict[str, Any]]) -> str:
         url = doc.get("url") or ""
         lines.append(f"[b{index}] 标题：{title}\n来源：{source} 日期：{date} 链接：{url}\n摘要：{snippet}")
     return "\n\n".join(lines)
+
+
+def _clean_url(value: Any) -> str:
+    url = str(value or "").strip().strip("`'\"")
+    url = url.rstrip(",，;；)）")
+    if url.startswith("//"):
+        url = "https:" + url
+    return url
 
 
 def _normalize_ai_output(raw: dict[str, Any], docs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -169,7 +227,8 @@ def _normalize_ai_output(raw: dict[str, Any], docs: list[dict[str, Any]]) -> dic
         })
 
     basis = []
-    for index, item in enumerate(raw.get("level_basis") or []):
+    basis_items = raw.get("level_basis") or raw.get("basis") or []
+    for index, item in enumerate(basis_items):
         if not isinstance(item, dict):
             continue
         basis_id = item.get("id") or (doc_ids[index] if index < len(doc_ids) else f"b{index + 1}")
@@ -178,7 +237,7 @@ def _normalize_ai_output(raw: dict[str, Any], docs: list[dict[str, Any]]) -> dic
             "type": item.get("type") or "media",
             "title": item.get("title") or "",
             "source": item.get("source") or "",
-            "url": item.get("url") or "",
+            "url": _clean_url(item.get("url") or item.get("link")),
             "date": item.get("date") or "",
             "verified": bool(item.get("verified")),
         })
@@ -227,7 +286,7 @@ def _normalize_ai_output(raw: dict[str, Any], docs: list[dict[str, Any]]) -> dic
         "C": facts_out["C"],
         "D": facts_out["D"],
         "modifiers": raw.get("modifiers") or [],
-        "red_flags": raw.get("red_flag_candidates") or [],
+        "red_flags": raw.get("red_flag_candidates") or raw.get("red_flags") or [],
         "level_basis": basis,
         "cleared": bool(raw.get("cleared_candidate")),
         "cleared_basis": cleared_basis,
@@ -330,6 +389,10 @@ def parse_output(
         raise ValueError("输出必须是 JSON 对象或 JSON 字符串")
     if not isinstance(raw, dict):
         raise ValueError("输出必须是 JSON 对象")
+    if "facts" not in raw and isinstance(raw.get("events"), list) and len(raw["events"]) == 1:
+        only = raw["events"][0]
+        if isinstance(only, dict):
+            raw = only
     if "facts" not in raw:
         raise ValueError("缺少 facts 字段")
     return _normalize_ai_output(raw, docs), raw
@@ -360,6 +423,8 @@ def parse_batch_output(
             event_id = int(entry.get("event_id") or entry.get("eventId") or 0)
         except (TypeError, ValueError):
             continue
+        if not event_id and len(event_docs) == 1:
+            event_id = next(iter(event_docs))
         if event_id not in event_docs:
             continue
         facts, item_raw = parse_output(entry, event_docs[event_id])

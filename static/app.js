@@ -1298,23 +1298,12 @@
       toast("请先粘贴 AI 返回的 JSON", "error");
       return;
     }
-    let text = output.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "");
-    try {
-      JSON.parse(text);
-    } catch (err) {
-      const start = text.indexOf("{");
-      const end = text.lastIndexOf("}");
-      if (start < 0 || end <= start) {
-        toast(`JSON 格式有误：${err.message}`, "error");
-        return;
-      }
-      try {
-        JSON.parse(text.slice(start, end + 1));
-      } catch (innerErr) {
-        toast(`JSON 格式有误：${innerErr.message}`, "error");
-        return;
-      }
+    if (!output.includes("{")) {
+      toast("未检测到 JSON 对象，请检查粘贴内容", "error");
+      return;
     }
+    // 不在前端做严格 JSON.parse：模型输出可能带代码块、反引号或尾逗号，
+    // 统一交给后端修复与校验，避免误报“JSON 格式错误”。
     try {
       await api(`/api/ai/tasks/${taskId}/submit`, {
         method: "POST",
