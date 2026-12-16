@@ -48,6 +48,18 @@ class BatchParseTests(unittest.TestCase):
         self.assertIn("已识别 1/2 个事件", str(ctx.exception))
         self.assertIn("717", str(ctx.exception))
 
+    def test_keyed_fact_list_and_missing_facts_entry(self):
+        result = ai.parse_batch_output(
+            {
+                "716": [{"code": "A2", "desc": "d", "score": 22, "evidence": "b1"}],
+                "717": {"flags": ["nationalHeat"]},
+            },
+            DOCS,
+        )
+        self.assertEqual(result[716][0]["A"][0]["evidence_ids"], ["b1"])
+        self.assertEqual(result[717][0]["A"], [])
+        self.assertTrue(result[717][0]["flags"]["nationalHeat"])
+
     def test_flags_list_and_evidence_alias(self):
         normalized, _ = ai.parse_output(
             {
@@ -124,6 +136,39 @@ class ConsolidateTests(unittest.TestCase):
         meta = json.loads(rows[0]["request_meta"])
         self.assertEqual(len(meta["event_ids"]), ai.AGENT_BATCH_MAX_EVENTS)
         self.assertTrue(meta["batch"])
+
+    def test_single_event_tasks_are_merged_into_one_batch(self):
+        entity_id = self._seed(8)
+        entity = services.get_entity(entity_id)
+        with db() as conn:
+            # 模拟收录流程为每个事件写入的 pending 任务
+            for row in conn.execute("SELECT id FROM events ORDER BY id").fetchall():
+                conn.execute(
+                    """INSERT INTO ai_tasks
+                    (entity_id, event_id, capability, status, provider, model,
+                     request_meta, response_json, error, latency_ms, created_at)
+                    VALUES (?,?,'AI-06','pending_agent','TRAE','trae-client',?,'{}','',0,?)""",
+                    (
+                        entity_id,
+                        row["id"],
+                        json.dumps({"event_id": row["id"], "promptVersion": "3.2.6"}),
+                        now_iso(),
+                    ),
+                )
+            services._consolidate_agent_tasks(conn, entity)
+            rows = conn.execute(
+                "SELECT request_meta FROM ai_tasks WHERE status='pending_agent'"
+            ).fetchall()
+            # 再次整理应保留同一个批次，不重复创建
+            services._consolidate_agent_tasks(conn, entity)
+            again = conn.execute(
+                "SELECT request_meta FROM ai_tasks WHERE status='pending_agent'"
+            ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(again), 1)
+        meta = json.loads(rows[0]["request_meta"])
+        self.assertEqual(meta["event_ids"], list(range(1, ai.AGENT_BATCH_MAX_EVENTS + 1)))
+        self.assertEqual(meta["promptVersion"], ai.AGENT_PROMPT_VERSION)
 
     def test_single_pending_event_creates_task(self):
         entity_id = self._seed(1)

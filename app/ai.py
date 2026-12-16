@@ -346,7 +346,9 @@ def _normalize_ai_output(raw: dict[str, Any], docs: list[dict[str, Any]]) -> dic
             or fact.get("evidenceIds")
             or []
         )
-        evidence = [str(x) for x in evidence]
+        if isinstance(evidence, (str, int)):
+            evidence = [evidence]
+        evidence = [str(x) for x in evidence if isinstance(x, (str, int, float))]
         evidence = [x for x in evidence if x in doc_ids] or evidence
         if not evidence:
             continue
@@ -572,7 +574,15 @@ def parse_output(
         if len(numeric) == 1:
             raw = _unwrap_event_payload(numeric[0])
     if "facts" not in raw:
-        raise ValueError("缺少 facts 字段")
+        result_keys = {
+            "red_flags", "redFlags", "flags", "tainted", "cleared",
+            "level_basis", "basis", "cleared_candidate",
+        }
+        if any(key in raw for key in result_keys):
+            # 该事件没有可支撑的事实，但模型给出了其他结果字段。
+            raw = {**raw, "facts": []}
+        else:
+            raise ValueError("缺少 facts 字段")
     return _normalize_ai_output(raw, docs), raw
 
 
@@ -619,9 +629,9 @@ def parse_batch_output(
     entries: list[tuple[Any, dict[str, Any]]] = []
     if isinstance(raw, dict):
         keyed = [
-            (key, value)
+            (key, {"facts": value} if isinstance(value, list) else value)
             for key, value in raw.items()
-            if str(key).strip().lstrip("-").isdigit() and isinstance(value, dict)
+            if str(key).strip().lstrip("-").isdigit() and isinstance(value, (dict, list))
         ]
         if keyed:
             entries = keyed

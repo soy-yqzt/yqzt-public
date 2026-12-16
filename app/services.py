@@ -830,8 +830,10 @@ def _consolidate_agent_tasks(
 
     规则：
     - 一个任务只包含一个实体，最多 ai.AGENT_BATCH_MAX_EVENTS 条事件；
-    - 超出的部分继续保留 pending 状态，当前任务完成后再自动生成下一批；
-    - 已存在且事件仍有效的任务不重建，避免冲掉用户已复制的提示词。
+    - 同一实体最多保留一个 pending 任务，避免每次收录都生成大量单事件任务；
+    - 任务与当前批次（按事件ID排序的前 N 条）完全一致时不重建，
+      避免冲掉用户已复制的提示词；
+    - 超出的部分继续保留 pending 状态，当前任务提交后自动生成下一批。
     """
     if config.AI_MODE != "trae_agent":
         return
@@ -843,10 +845,10 @@ def _consolidate_agent_tasks(
             (entity_id,),
         ).fetchall()
     ]
-    pending_set = set(pending_ids)
     rows = conn.execute(
         """SELECT id, event_id, request_meta FROM ai_tasks
-        WHERE entity_id=? AND capability='AI-06' AND status='pending_agent'""",
+        WHERE entity_id=? AND capability='AI-06' AND status='pending_agent'
+        ORDER BY id""",
         (entity_id,),
     ).fetchall()
     if not pending_ids:
@@ -857,8 +859,8 @@ def _consolidate_agent_tasks(
         )
         return
     limit = ai.AGENT_BATCH_MAX_EVENTS
-    covered: set[int] = set()
-    kept = 0
+    chunk = pending_ids[:limit]
+    kept = False
     for row in rows:
         meta = pj(row["request_meta"], {})
         ids: list[int] = []
@@ -871,20 +873,12 @@ def _consolidate_agent_tasks(
             ids = [int(row["event_id"])]
         # 去重并保持顺序
         ids = list(dict.fromkeys(ids))
-        valid = (
-            ids
-            and len(ids) <= limit
-            and set(ids) <= pending_set
-            and not (set(ids) & covered)
-        )
-        if not valid:
-            conn.execute("DELETE FROM ai_tasks WHERE id=?", (row["id"],))
+        if ids == chunk and not kept:
+            kept = True
             continue
-        covered |= set(ids)
-        kept += 1
+        conn.execute("DELETE FROM ai_tasks WHERE id=?", (row["id"],))
     if kept:
         return
-    chunk = pending_ids[:limit]
     items: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
     for event_id in chunk:
         event = _event_dict(
@@ -3105,7 +3099,9 @@ def submit_ai_task(task_id: int, payload: str | dict[str, Any]) -> dict[str, Any
 
 def skip_ai_task(task_id: int, reason: str = "") -> None:
     with db() as conn:
-        task = conn.execute("SELECT event_id, request_meta FROM ai_tasks WHERE id=?", (task_id,)).fetchone()
+        task = conn.execute(
+            "SELECT entity_id, event_id, request_meta FROM ai_tasks WHERE id=?", (task_id,)
+        ).fetchone()
         cur = conn.execute(
             "UPDATE ai_tasks SET status='skipped', error=? WHERE id=? AND status='pending_agent'",
             (reason[:500] or "人工跳过", task_id),
@@ -3123,6 +3119,12 @@ def skip_ai_task(task_id: int, reason: str = "") -> None:
                 "UPDATE events SET ai_status='rule_fallback' WHERE id=? AND ai_status='pending_agent'",
                 (event_id,),
             )
+        entity = _entity_dict(
+            conn.execute("SELECT * FROM entities WHERE id=?", (task["entity_id"],)).fetchone()
+        ) if task["entity_id"] else None
+        if entity:
+            _consolidate_agent_tasks(conn, entity)
+            recalc_entity(conn, int(entity["id"]))
 
 
 def override_event_level(
