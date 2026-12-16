@@ -24,7 +24,9 @@ except ImportError:  # pragma: no cover - 依赖缺失时退化为内置修复
 from . import config
 from .textutil import clean_text, parse_date
 
-AGENT_PROMPT_VERSION = "3.2.6"
+AGENT_PROMPT_VERSION = "3.3.0"
+# 单个 TRAE 任务最多合并的事件数：过多会导致输出被截断、event_id 遗漏。
+AGENT_BATCH_MAX_EVENTS = max(1, min(8, int(config.AI_MAX_EVENTS or 6)))
 
 SYSTEM_PROMPT = """你是一名严谨的名人舆情定级事实抽取器，服务于互联网电视内容风控。
 你的任务：从给定材料中抽取“事件事实、红标候选、定级依据”，不要给出最终等级。
@@ -51,45 +53,39 @@ SYSTEM_PROMPT = """你是一名严谨的名人舆情定级事实抽取器，服�
 - URL 必须是纯文本 https://...；禁止反引号、尖括号、Markdown 链接。
 - 禁止尾逗号、注释、省略号 ... 或占位符文字；列表为空时输出 []。
 - 字符串内不要换行；需要分隔时使用中文逗号或分号。
-- 批量任务必须输出 events 数组，event_id 使用任务给出的真实数字，不得遗漏或新增事件。"""
+- 单事件任务输出一个事件结果对象；批量任务输出以事件ID为键的对象，
+  例如 {"716": {事件结果}, "717": {事件结果}}。
+- 批量任务禁止输出 events 数组，禁止在每个结果里重复 event_id。"""
 
 OUTPUT_SCHEMA = """{
-  "red_flag_candidates": [],
-  "facts": [],
-  "modifiers": [],
-  "tainted_candidate": false,
-  "tainted_basis_ids": [],
-  "cleared_candidate": false,
-  "cleared_basis_ids": [],
-  "level_basis": [],
-  "flags": {
-    "nationalHeat": false,
-    "seriousAllegation": false,
-    "officialAcademic": false,
-    "unclarifiedRumor": false,
-    "officialAction": false,
-    "hasDomesticCriminalJudgment": false,
-    "hasDomesticAdministrativePenalty": false,
-    "hasOfficialMediaNaming": false,
-    "hasIndustryBoycott": false,
-    "hasWorksRemoved": false
-  },
-  "confidence": 0.0,
-  "uncertainties": [],
-  "need_human": true
+  "facts": [
+    {"code": "A2", "desc": "事实说明", "score": 24, "evidence": ["b1"], "confidence": 0.8}
+  ],
+  "red_flags": [
+    {"code": "R2", "reason": "依据说明", "evidence": ["b1"]}
+  ],
+  "flags": ["hasDomesticAdministrativePenalty"],
+  "tainted": false,
+  "cleared": false,
+  "level_basis": []
 }"""
 
 FIELD_RULES = """字段填写规则：
-- facts: [{"code": "A2", "desc": "事实说明", "score": 24, "evidence_ids": ["b1"], "confidence": 0.8}]
+- facts 必填：{"code":"A2","desc":"事实说明","score":24,"evidence":["b1"],"confidence":0.8}
+  evidence 只能使用材料编号 b1、b2…；没有证据的事实不要输出。
   可用 code：A0/A0p/A1/A2/A3/A4/A5/A6/A7/B0/B1/B2/B3/B4/B5/B6/C1/C2/C3/C4/
   D.cleared/D.involved/D.apologized/D.overseas/D.platformFault。
-- red_flag_candidates: [{"code": "R2", "reason": "依据说明", "evidence_ids": ["b1"], "confidence": 0.8}]，没有则输出 []。
-- modifiers: [{"code": "repeat 或 overturn", "score": 10, "desc": "说明", "evidence_ids": []}]，没有则输出 []。
-- level_basis: [{"id": "b1", "type": "media", "title": "标题", "source": "来源", "url": "https://...", "date": "YYYY-MM-DD", "verified": false}]
+- red_flags 可选：{"code":"R2","reason":"依据说明","evidence":["b1"]}，没有则 []。
+- flags 可选：只列出为 true 的标记名，全部为 false 时写 []。可用标记：
+  nationalHeat、seriousAllegation、officialAcademic、unclarifiedRumor、officialAction、
+  hasDomesticCriminalJudgment、hasDomesticAdministrativePenalty、hasOfficialMediaNaming、
+  hasIndustryBoycott、hasWorksRemoved。
+- tainted：true/false，只按劣迹三规则判断。
+- cleared：true/false，只接受法院胜诉、官方澄清、处罚撤销、指控撤回。
+- level_basis 可选：[{"id":"b1","type":"media","title":"标题","source":"来源","url":"https://...","date":"YYYY-MM-DD","verified":false}]
   type 可用：judgment/penalty/official_statement/central_media/industry_action/platform_action/brand_action/court_win/official_clear/penalty_revoked/allegation_withdrawn/media。
-- flags 必须保留全部 10 个布尔字段，按材料判断 true/false。
 - score 必须落在区间内：A0 36-40，A0p 15-22，A1 22-30，A2 20-30，A3 15-25，A4 8-18，A5 5-14，A6 0-5，A7 0；B0 30，B1 15-26，B2 15-30，B3 10-15，B4 5-12，B5 0-5，B6 -10-0；C1 15-20，C2 10-15，C3 4-10，C4 0-4；D 为负值修正。
-- 不要输出 level、levelScore，也不要增删字段。
+- 不要输出 level、levelScore、event_id、events。
 只输出一个 JSON 对象。"""
 
 USER_TEMPLATE = """实体：{name}
@@ -195,7 +191,43 @@ def _iter_balanced_objects(text: str) -> list[str]:
     return objects
 
 
-def _parse_json(text: str) -> dict[str, Any]:
+def _json_payload_score(value: Any) -> int:
+    """给候选 JSON 打分，优先选择真正的事件结果而不是提示词骨架。"""
+    if isinstance(value, list):
+        return sum(_json_payload_score(item) for item in value if isinstance(item, dict))
+    if not isinstance(value, dict):
+        return -1
+    score = 0
+    facts = value.get("facts")
+    if isinstance(facts, list):
+        score += 20 + 4 * len(facts)
+    for key in ("events", "results", "items", "tasks"):
+        container = value.get(key)
+        if isinstance(container, list):
+            score += 10 + 4 * sum(
+                len(item.get("facts") or [])
+                for item in container
+                if isinstance(item, dict)
+            )
+        elif isinstance(container, dict):
+            score += 10 + 4 * sum(
+                len(item.get("facts") or [])
+                for item in container.values()
+                if isinstance(item, dict)
+            )
+    numeric = [
+        (key, item)
+        for key, item in value.items()
+        if str(key).strip().lstrip("-").isdigit() and isinstance(item, dict)
+    ]
+    score += 8 * len(numeric)
+    score += 4 * sum(len(item.get("facts") or []) for _, item in numeric)
+    if "result" in value and isinstance(value["result"], dict):
+        score += _json_payload_score(value["result"])
+    return score
+
+
+def _parse_json(text: str) -> Any:
     text = (text or "").strip()
     if not text:
         raise ValueError("AI 返回内容为空")
@@ -228,15 +260,22 @@ def _parse_json(text: str) -> dict[str, Any]:
     for candidate in list(candidates):
         candidates.append(_repair_json_text(candidate))
     last_error: Exception | None = None
+    parsed: list[Any] = []
     for candidate in candidates:
         if not candidate.strip():
             continue
         try:
-            return json.loads(candidate, strict=False)
+            value = json.loads(candidate, strict=False)
         except json.JSONDecodeError as exc:
             last_error = exc
+            continue
+        if isinstance(value, (dict, list)):
+            parsed.append(value)
+    if parsed:
+        return max(parsed, key=_json_payload_score)
     # 少数模型输出中文引号、未加引号的键等非标准 JSON，用宽松解析器兜底。
     if repair_json is not None:
+        repaired: list[Any] = []
         for candidate in candidates:
             if not candidate.strip():
                 continue
@@ -244,15 +283,17 @@ def _parse_json(text: str) -> dict[str, Any]:
                 value = repair_json(candidate, return_objects=True)
             except Exception:  # noqa: BLE001
                 continue
-            if isinstance(value, dict) and ("events" in value or "facts" in value):
-                return value
+            if _json_payload_score(value) > 0:
+                repaired.append(value)
+        if repaired:
+            return max(repaired, key=_json_payload_score)
     # 少数模型输出 Python 字面量风格的单引号 JSON。
     for candidate in candidates:
         try:
             value = ast.literal_eval(candidate)
         except (ValueError, SyntaxError):
             continue
-        if isinstance(value, dict):
+        if isinstance(value, (dict, list)) and _json_payload_score(value) > 0:
             return value
     snippet = _extract_json_object(text).replace("\n", " ")[:160]
     raise ValueError(
@@ -299,7 +340,13 @@ def _normalize_ai_output(raw: dict[str, Any], docs: list[dict[str, Any]]) -> dic
             bucket = "D"
         if bucket is None:
             continue
-        evidence = [str(x) for x in (fact.get("evidence_ids") or [])]
+        evidence = (
+            fact.get("evidence_ids")
+            or fact.get("evidence")
+            or fact.get("evidenceIds")
+            or []
+        )
+        evidence = [str(x) for x in evidence]
         evidence = [x for x in evidence if x in doc_ids] or evidence
         if not evidence:
             continue
@@ -345,7 +392,11 @@ def _normalize_ai_output(raw: dict[str, Any], docs: list[dict[str, Any]]) -> dic
         basis_by_id[bid] for bid in [str(x) for x in (raw.get("cleared_basis_ids") or [])]
         if bid in basis_by_id
     ]
-    flags = raw.get("flags") if isinstance(raw.get("flags"), dict) else {}
+    flags = raw.get("flags")
+    if isinstance(flags, list):
+        flags = {str(name): True for name in flags if name}
+    elif not isinstance(flags, dict):
+        flags = {}
     flags = {
         "hasDomesticCriminalJudgment": bool(flags.get("hasDomesticCriminalJudgment")),
         "hasDomesticAdministrativePenalty": bool(flags.get("hasDomesticAdministrativePenalty")),
@@ -358,12 +409,18 @@ def _normalize_ai_output(raw: dict[str, Any], docs: list[dict[str, Any]]) -> dic
         "unclarifiedRumor": bool(flags.get("unclarifiedRumor")),
         "officialAction": bool(flags.get("officialAction")),
     }
+    red_flags = (
+        raw.get("red_flag_candidates")
+        or raw.get("red_flags")
+        or raw.get("redFlags")
+        or []
+    )
     # 从事实反推 flags，避免模型漏填。
     codes = [f["code"] for bucket in facts_out.values() for f in bucket]
     flags["hasOfficialMediaNaming"] = flags["hasOfficialMediaNaming"] or "B1" in codes or "C1" in codes
     flags["hasIndustryBoycott"] = flags["hasIndustryBoycott"] or "B3" in codes
     flags["hasWorksRemoved"] = flags["hasWorksRemoved"] or "B0" in codes
-    flags["officialAction"] = flags["officialAction"] or "B2" in codes or bool(raw.get("red_flag_candidates"))
+    flags["officialAction"] = flags["officialAction"] or "B2" in codes or bool(red_flags)
     flags["nationalHeat"] = flags["nationalHeat"] or "C2" in codes
 
     return {
@@ -372,17 +429,19 @@ def _normalize_ai_output(raw: dict[str, Any], docs: list[dict[str, Any]]) -> dic
         "C": facts_out["C"],
         "D": facts_out["D"],
         "modifiers": raw.get("modifiers") or [],
-        "red_flags": raw.get("red_flag_candidates") or raw.get("red_flags") or [],
+        "red_flags": red_flags,
         "level_basis": basis,
-        "cleared": bool(raw.get("cleared_candidate")),
+        "cleared": bool(raw.get("cleared_candidate") or raw.get("cleared")),
         "cleared_basis": cleared_basis,
-        "tainted_candidate": bool(raw.get("tainted_candidate")),
+        "tainted_candidate": bool(
+            raw.get("tainted_candidate") or raw.get("tainted")
+        ),
         "tainted_basis_ids": [str(x) for x in (raw.get("tainted_basis_ids") or [])],
         "flags": flags,
         "evidence_at": max([b.get("date") for b in basis if b.get("date")], default=None),
         "confidence": raw.get("confidence") or 0,
         "uncertainties": raw.get("uncertainties") or [],
-        "need_human": bool(raw.get("need_human", True)),
+        "need_human": bool(raw.get("need_human", False)),
         "ai_status": "ai",
     }
 
@@ -435,47 +494,27 @@ def build_batch_task(
             + context_template.format(**fields).strip()
         )
     empty_event = {
-        "event_id": 0,
         "facts": [],
-        "red_flag_candidates": [],
-        "modifiers": [],
-        "tainted_candidate": False,
-        "tainted_basis_ids": [],
-        "cleared_candidate": False,
-        "cleared_basis_ids": [],
-        "level_basis": [],
-        "flags": {
-            "nationalHeat": False,
-            "seriousAllegation": False,
-            "officialAcademic": False,
-            "unclarifiedRumor": False,
-            "officialAction": False,
-            "hasDomesticCriminalJudgment": False,
-            "hasDomesticAdministrativePenalty": False,
-            "hasOfficialMediaNaming": False,
-            "hasIndustryBoycott": False,
-            "hasWorksRemoved": False,
-        },
-        "confidence": 0.5,
-        "uncertainties": [],
-        "need_human": True,
+        "red_flags": [],
+        "flags": [],
+        "tainted": False,
+        "cleared": False,
     }
-    skeleton = {
-        "events": [
-            {**empty_event, "event_id": event.get("id")}
-            for event, _ in items
-        ]
-    }
+    event_ids = [event.get("id") for event, _ in items]
+    skeleton = {str(event_id): dict(empty_event) for event_id in event_ids}
     user = (
         f"你将一次处理同一实体的 {len(items)} 个事件。\n"
         "请为每个事件独立抽取事实，严禁跨事件复用材料或证据编号。\n"
-        "必须为每个事件各输出一个结果，并用 event_id 标明对应事件。\n\n"
+        "每个事件都必须有结果，不得遗漏。\n\n"
         + "\n\n".join(sections)
-        + "\n\n请严格输出以下 JSON（events 数组长度必须为 "
-        + str(len(items))
-        + "，event_id 不得遗漏、重复或新增）：\n"
+        + "\n\n请严格输出以下 JSON：\n"
         + json.dumps(skeleton, ensure_ascii=False, indent=2)
-        + "\n\n"
+        + "\n\n输出要求：\n"
+        + f"- 顶层对象的键必须且只能是：{', '.join(str(x) for x in event_ids)}"
+        + f"（共 {len(items)} 个），不得新增、遗漏或重复。\n"
+        + "- 每个键的值是一个事件结果对象，字段与单事件结果完全相同。\n"
+        + "- 禁止输出 events 数组，禁止在每个结果里重复 event_id。\n"
+        + "- 只输出 JSON 对象，不要输出分析过程、Markdown 或解释。\n\n"
         + FIELD_RULES
     )
     return {
@@ -486,9 +525,22 @@ def build_batch_task(
         "user": user,
         "entity_name": entity.get("name") or "",
         "event_title": f"{len(items)} 条事件合并判定",
-        "instructions": "一次返回 events 数组，每个元素必须包含对应 event_id。",
+        "instructions": "输出以事件ID为键的 JSON 对象，每个事件结果至少包含 facts。",
         "promptVersion": AGENT_PROMPT_VERSION,
     }
+
+
+def _unwrap_event_payload(raw: Any) -> Any:
+    """兼容 {"result": {...}} / {"data": {...}} 等外层包裹。"""
+    if not isinstance(raw, dict):
+        return raw
+    for key in ("result", "data", "output"):
+        value = raw.get(key)
+        if isinstance(value, dict) and (
+            "facts" in value or "red_flags" in value or "flags" in value
+        ):
+            return value
+    return raw
 
 
 def parse_output(
@@ -502,51 +554,118 @@ def parse_output(
         raw = payload
     else:
         raise ValueError("输出必须是 JSON 对象或 JSON 字符串")
+    if isinstance(raw, list) and len(raw) == 1 and isinstance(raw[0], dict):
+        raw = raw[0]
+    raw = _unwrap_event_payload(raw)
     if not isinstance(raw, dict):
         raise ValueError("输出必须是 JSON 对象")
     if "facts" not in raw and isinstance(raw.get("events"), list) and len(raw["events"]) == 1:
         only = raw["events"][0]
         if isinstance(only, dict):
-            raw = only
+            raw = _unwrap_event_payload(only)
+    if "facts" not in raw and isinstance(raw.get("events"), dict) and len(raw["events"]) == 1:
+        only = next(iter(raw["events"].values()))
+        if isinstance(only, dict):
+            raw = _unwrap_event_payload(only)
+    if "facts" not in raw:
+        numeric = [v for k, v in raw.items() if str(k).isdigit() and isinstance(v, dict)]
+        if len(numeric) == 1:
+            raw = _unwrap_event_payload(numeric[0])
     if "facts" not in raw:
         raise ValueError("缺少 facts 字段")
     return _normalize_ai_output(raw, docs), raw
+
+
+def _entry_event_id(entry: dict[str, Any]) -> int | None:
+    for key in ("event_id", "eventId", "eventid", "id", "事件ID"):
+        try:
+            value = int(entry.get(key))
+        except (TypeError, ValueError):
+            continue
+        if value:
+            return value
+    return None
 
 
 def parse_batch_output(
     payload: str | dict[str, Any] | list[Any],
     event_docs: dict[int, list[dict[str, Any]]],
 ) -> dict[int, tuple[dict[str, Any], dict[str, Any]]]:
-    """解析合并任务结果，按 event_id 拆分并分别归一化。"""
+    """解析合并任务结果。
+
+    兼容以下返回形态：
+    - {"716": {...}, "717": {...}}（推荐）
+    - {"events": {"716": {...}}}
+    - {"events": [{"event_id": 716, ...}]}
+    - {"results": [...]} / {"data": [...]}
+    - 无 event_id 的数组（数量与任务完全一致时按顺序匹配）
+    """
     if isinstance(payload, str):
         raw: Any = _parse_json(payload)
     else:
         raw = payload
-    if isinstance(raw, dict) and "events" in raw:
-        entries = raw.get("events")
+    if isinstance(raw, dict):
+        for key in ("result", "data"):
+            value = raw.get(key)
+            if isinstance(value, (dict, list)) and "facts" not in raw:
+                raw = value
+                break
+    if isinstance(raw, dict):
+        for key in ("events", "results", "items", "tasks", "data"):
+            value = raw.get(key)
+            if isinstance(value, (list, dict)):
+                raw = value
+                break
+    entries: list[tuple[Any, dict[str, Any]]] = []
+    if isinstance(raw, dict):
+        keyed = [
+            (key, value)
+            for key, value in raw.items()
+            if str(key).strip().lstrip("-").isdigit() and isinstance(value, dict)
+        ]
+        if keyed:
+            entries = keyed
+        elif "facts" in raw:
+            entries = [(None, raw)]
+        else:
+            entries = [
+                (key, value) for key, value in raw.items() if isinstance(value, dict)
+            ]
     elif isinstance(raw, list):
-        entries = raw
-    else:
-        entries = [raw]
-    if not isinstance(entries, list):
-        raise ValueError("合并结果缺少 events 数组")
+        entries = [(None, value) for value in raw if isinstance(value, dict)]
+    if not entries:
+        raise ValueError(
+            "未识别到事件结果；请返回以事件ID为键的 JSON，例如 "
+            '{"716": {"facts": [...]}}'
+        )
+
     results: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
-    for entry in entries:
+    unresolved: list[tuple[Any, dict[str, Any]]] = []
+    for key, entry in entries:
+        entry = _unwrap_event_payload(entry)
         if not isinstance(entry, dict):
             continue
-        try:
-            event_id = int(entry.get("event_id") or entry.get("eventId") or 0)
-        except (TypeError, ValueError):
-            continue
-        if not event_id and len(event_docs) == 1:
-            event_id = next(iter(event_docs))
-        if event_id not in event_docs:
-            continue
-        facts, item_raw = parse_output(entry, event_docs[event_id])
-        results[event_id] = (facts, item_raw)
+        event_id = None
+        if key is not None and str(key).strip().lstrip("-").isdigit():
+            event_id = int(key)
+        if event_id is None:
+            event_id = _entry_event_id(entry)
+        if event_id in event_docs and event_id not in results:
+            results[event_id] = parse_output(entry, event_docs[event_id])
+        else:
+            unresolved.append((key, entry))
+    # 模型偶尔漏写 event_id：数量完全一致时按任务顺序补齐。
+    if len(entries) == len(event_docs):
+        unused = [eid for eid in event_docs if eid not in results]
+        for (_, entry), event_id in zip(unresolved, unused):
+            results[event_id] = parse_output(entry, event_docs[event_id])
     missing = sorted(set(event_docs) - set(results))
     if missing:
-        raise ValueError(f"合并结果缺少事件：{', '.join(str(x) for x in missing)}")
+        raise ValueError(
+            f"已识别 {len(results)}/{len(event_docs)} 个事件，缺少："
+            f"{', '.join(str(x) for x in missing)}。"
+            '请确认返回对象以事件ID为键，例如 {"716": {"facts": [...]}}。'
+        )
     return results
 
 

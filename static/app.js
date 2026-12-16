@@ -1161,7 +1161,7 @@
       $("#aiTaskCount").textContent = state.aiTasks.length;
       const eventTotal = state.aiTasks.reduce((sum, task) => sum + (task.event_count || 1), 0);
       $("#aiTaskHint").textContent = state.aiTasks.length
-        ? `共 ${state.aiTasks.length} 项待处理（${eventTotal} 条事件）；同实体事件已合并，一次处理`
+        ? `共 ${state.aiTasks.length} 项待处理（${eventTotal} 条事件）；同一实体按批次合并，超出上限自动分批`
         : "队列已清空";
       if (!state.aiTasks.length) {
         root.innerHTML = `<div class="list-empty">当前没有待处理任务。</div>`;
@@ -1187,8 +1187,9 @@
             <label>第 1 步：复制任务，粘贴到 TRAE 客户端</label>
             <textarea readonly data-ai-prompt="${task.id}">${esc(taskPrompt(task))}</textarea>
             <label>第 2 步：把 TRAE 返回的 JSON 粘贴到这里</label>
-            <textarea data-ai-output="${task.id}" placeholder='{"facts":[{"code":"A2","desc":"...","score":30,"evidence_ids":["b1"]}]}'>${esc(draft)}</textarea>
-            <div class="ai-task-tip muted">结果草稿会自动保存在本机；在结果框内按 Ctrl/⌘ + Enter 可直接提交。</div>
+            <textarea data-ai-output="${task.id}" placeholder='单事件：{"facts":[{"code":"A2","desc":"...","score":22,"evidence":["b1"]}],"flags":[]}
+合并任务：{"716":{"facts":[...],"flags":[]},"717":{...}}'>${esc(draft)}</textarea>
+            <div class="ai-task-tip muted">合并任务必须返回以事件ID为键的 JSON 对象，禁止 events 数组；结果草稿会自动保存在本机。</div>
             <div class="event-actions">
               <button class="btn btn-primary" type="button" data-ai-submit="${task.id}">提交结果</button>
               <button class="btn btn-ghost" type="button" data-ai-paste="${task.id}">从剪贴板粘贴</button>
@@ -1302,8 +1303,8 @@
       toast("未检测到 JSON 对象，请检查粘贴内容", "error");
       return;
     }
-    if (!output.includes("events") && !output.includes("facts")) {
-      toast("未检测到 events/facts 字段，请粘贴完整 JSON 结果", "error");
+    if (!output.includes("events") && !output.includes("facts") && !/"\s*\d+\s*"\s*:/.test(output)) {
+      toast("未检测到事件结果：请粘贴以事件ID为键的 JSON，如 {\"716\":{\"facts\":[...]}}", "error");
       return;
     }
     if (output.includes("你是一名严谨的名人舆情定级事实抽取器") || output.trimStart().startsWith("实体：")) {

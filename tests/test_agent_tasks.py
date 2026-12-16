@@ -1,0 +1,142 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from app import ai, config, services
+from app.db import db, init_db, now_iso
+from app import db as db_module
+
+
+DOCS = {
+    716: [{"title": "t1", "source": "s", "url": "https://a", "published_at": "2024-01-01"}],
+    717: [{"title": "t2", "source": "s", "url": "https://b", "published_at": "2024-01-02"}],
+}
+
+
+def _event(code: str, score: int) -> dict:
+    return {
+        "facts": [{"code": code, "desc": "d", "score": score, "evidence": ["b1"]}],
+        "flags": [],
+    }
+
+
+class BatchParseTests(unittest.TestCase):
+    def test_keyed_object(self):
+        result = ai.parse_batch_output(
+            {"716": _event("A2", 22), "717": _event("A7", 0)}, DOCS
+        )
+        self.assertEqual(sorted(result), [716, 717])
+
+    def test_events_array_with_string_ids(self):
+        result = ai.parse_batch_output(
+            {"events": [
+                {"event_id": "716", **_event("A2", 22)},
+                {"eventId": 717, **_event("A7", 0)},
+            ]},
+            DOCS,
+        )
+        self.assertEqual(sorted(result), [716, 717])
+
+    def test_list_without_ids_matches_order(self):
+        result = ai.parse_batch_output([_event("A2", 22), _event("A7", 0)], DOCS)
+        self.assertEqual(sorted(result), [716, 717])
+
+    def test_missing_event_reports_count(self):
+        with self.assertRaises(ValueError) as ctx:
+            ai.parse_batch_output({"716": _event("A2", 22)}, DOCS)
+        self.assertIn("已识别 1/2 个事件", str(ctx.exception))
+        self.assertIn("717", str(ctx.exception))
+
+    def test_flags_list_and_evidence_alias(self):
+        normalized, _ = ai.parse_output(
+            {
+                "facts": [
+                    {"code": "A2", "desc": "d", "score": 22, "evidence": ["b1"]}
+                ],
+                "flags": ["nationalHeat", "hasOfficialMediaNaming"],
+                "tainted": False,
+                "cleared": False,
+            },
+            DOCS[716],
+        )
+        self.assertTrue(normalized["flags"]["nationalHeat"])
+        self.assertTrue(normalized["flags"]["hasOfficialMediaNaming"])
+        self.assertFalse(normalized["need_human"])
+
+
+class ConsolidateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.original_path = db_module.DB_PATH
+        db_module.DB_PATH = Path(self.tmp.name) / "test.db"
+        init_db()
+        self.original_mode = config.AI_MODE
+        config.AI_MODE = "trae_agent"
+
+    def tearDown(self):
+        config.AI_MODE = self.original_mode
+        db_module.DB_PATH = self.original_path
+        self.tmp.cleanup()
+
+    def _seed(self, count: int) -> int:
+        with db() as conn:
+            now = now_iso()
+            conn.execute(
+                """INSERT INTO entities
+                (name, category, aliases, market_scope, status, overall_level,
+                 eval_status, created_at, updated_at)
+                VALUES ('测试实体','celebrity','[]','domestic','active','blue','effective',?,?)""",
+                (now, now),
+            )
+            entity_id = conn.execute(
+                "SELECT id FROM entities WHERE name='测试实体'"
+            ).fetchone()["id"]
+            for index in range(count):
+                cur = conn.execute(
+                    """INSERT INTO events
+                    (entity_id, fingerprint, title, occurred_at, first_seen_at,
+                     last_seen_at, created_at, updated_at, ai_status)
+                    VALUES (?,?,?,?,?,?,?,?,'pending_agent')""",
+                    (entity_id, f"f{index}", f"事件{index}", "2024-01-01",
+                     now, now, now, now),
+                )
+                event_id = cur.lastrowid
+                conn.execute(
+                    """INSERT INTO documents
+                    (event_id, entity_id, title, url, source, authority,
+                     published_at, fetched_at, snippet)
+                    VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (event_id, entity_id, f"事件{index}", f"https://e.com/{index}",
+                     "测试", 50, "2024-01-01", now, "snippet"),
+                )
+        return entity_id
+
+    def test_batch_is_capped(self):
+        entity_id = self._seed(8)
+        entity = services.get_entity(entity_id)
+        with db() as conn:
+            services._consolidate_agent_tasks(conn, entity)
+            rows = conn.execute(
+                "SELECT request_meta FROM ai_tasks WHERE status='pending_agent'"
+            ).fetchall()
+        self.assertEqual(len(rows), 1)
+        meta = json.loads(rows[0]["request_meta"])
+        self.assertEqual(len(meta["event_ids"]), ai.AGENT_BATCH_MAX_EVENTS)
+        self.assertTrue(meta["batch"])
+
+    def test_single_pending_event_creates_task(self):
+        entity_id = self._seed(1)
+        entity = services.get_entity(entity_id)
+        with db() as conn:
+            services._consolidate_agent_tasks(conn, entity)
+            row = conn.execute(
+                "SELECT event_id, request_meta FROM ai_tasks WHERE status='pending_agent'"
+            ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row["event_id"], 1)
+        self.assertEqual(json.loads(row["request_meta"])["event_ids"], [1])
+
+
+if __name__ == "__main__":
+    unittest.main()

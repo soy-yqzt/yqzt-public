@@ -826,95 +826,141 @@ def _consolidate_agent_tasks(
     conn: sqlite3.Connection,
     entity: dict[str, Any],
 ) -> None:
-    """把同一实体所有待处理事件合并为一个 TRAE Agent 任务。"""
+    """把同一实体待处理事件整理为 TRAE Agent 任务。
+
+    规则：
+    - 一个任务只包含一个实体，最多 ai.AGENT_BATCH_MAX_EVENTS 条事件；
+    - 超出的部分继续保留 pending 状态，当前任务完成后再自动生成下一批；
+    - 已存在且事件仍有效的任务不重建，避免冲掉用户已复制的提示词。
+    """
     if config.AI_MODE != "trae_agent":
         return
-    event_ids = [
+    entity_id = int(entity["id"])
+    pending_ids = [
         int(row["id"])
         for row in conn.execute(
             "SELECT id FROM events WHERE entity_id=? AND ai_status='pending_agent' ORDER BY id",
-            (entity["id"],),
+            (entity_id,),
         ).fetchall()
     ]
-    if len(event_ids) < 2:
-        return
-    pending = conn.execute(
+    pending_set = set(pending_ids)
+    rows = conn.execute(
         """SELECT id, event_id, request_meta FROM ai_tasks
         WHERE entity_id=? AND capability='AI-06' AND status='pending_agent'""",
-        (entity["id"],),
+        (entity_id,),
     ).fetchall()
-    expected = set(event_ids)
-    existing_batch = None
-    for row in pending:
-        meta = pj(row["request_meta"], {})
-        if meta.get("batch") and set(meta.get("event_ids") or []) == expected:
-            existing_batch = row
-            break
-    if existing_batch is not None:
+    if not pending_ids:
         conn.execute(
             """DELETE FROM ai_tasks
-            WHERE entity_id=? AND capability='AI-06' AND status='pending_agent' AND id<>?""",
-            (entity["id"], existing_batch["id"]),
+            WHERE entity_id=? AND capability='AI-06' AND status='pending_agent'""",
+            (entity_id,),
         )
         return
+    limit = ai.AGENT_BATCH_MAX_EVENTS
+    covered: set[int] = set()
+    kept = 0
+    for row in rows:
+        meta = pj(row["request_meta"], {})
+        ids: list[int] = []
+        for value in meta.get("event_ids") or []:
+            try:
+                ids.append(int(value))
+            except (TypeError, ValueError):
+                continue
+        if not ids and row["event_id"]:
+            ids = [int(row["event_id"])]
+        # 去重并保持顺序
+        ids = list(dict.fromkeys(ids))
+        valid = (
+            ids
+            and len(ids) <= limit
+            and set(ids) <= pending_set
+            and not (set(ids) & covered)
+        )
+        if not valid:
+            conn.execute("DELETE FROM ai_tasks WHERE id=?", (row["id"],))
+            continue
+        covered |= set(ids)
+        kept += 1
+    if kept:
+        return
+    chunk = pending_ids[:limit]
     items: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
-    for event_id in event_ids:
-        event = _event_dict(conn.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone())
+    for event_id in chunk:
+        event = _event_dict(
+            conn.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
+        )
         docs = _event_documents(conn, event_id)
         if event and docs:
             items.append((event, docs))
-    if len(items) < 2 or len(items) != len(event_ids):
+    if not items or len(items) != len(chunk):
         return
-    task = ai.build_batch_task(entity, items)
-    conn.execute(
-        """DELETE FROM ai_tasks
-        WHERE entity_id=? AND capability='AI-06' AND status='pending_agent'""",
-        (entity["id"],),
-    )
+    if len(items) == 1:
+        event, docs = items[0]
+        task = ai.build_task(entity, event, docs)
+        request_meta = {
+            "batch": True,
+            "event_ids": [int(event["id"])],
+            "event_id": int(event["id"]),
+            **task,
+        }
+        task_event_id = int(event["id"])
+    else:
+        task = ai.build_batch_task(entity, items)
+        request_meta = {"batch": True, "event_ids": task["event_ids"], **task}
+        task_event_id = None
     log_ai_task(
         conn,
-        entity_id=entity["id"],
-        event_id=None,
+        entity_id=entity_id,
+        event_id=task_event_id,
         capability="AI-06",
         status="pending_agent",
         provider=config.AI_PROVIDER_NAME or "TRAE Agent",
         model=config.AI_AGENT_MODEL,
-        request_meta={"batch": True, "event_ids": task["event_ids"], **task},
+        request_meta=request_meta,
         response_json=None,
-        error="已合并为单任务，等待 TRAE Agent 处理",
+        error="已加入 TRAE Agent 队列，等待客户端处理",
     )
 
 
 def consolidate_pending_agent_tasks() -> int:
-    """启动时把历史遗留的同实体多任务合并，返回处理的实体数。"""
+    """启动时整理队列：补齐漏建的任务，拆分超长任务。"""
     if config.AI_MODE != "trae_agent":
         return 0
     with db() as conn:
-        entity_ids = [
-            int(row["entity_id"])
-            for row in conn.execute(
-                """SELECT DISTINCT entity_id FROM ai_tasks
-                WHERE status='pending_agent' AND entity_id IS NOT NULL"""
-            ).fetchall()
-        ]
-    merged = 0
+        rows = conn.execute(
+            """SELECT DISTINCT entity_id FROM events
+            WHERE ai_status='pending_agent' AND entity_id IS NOT NULL"""
+        ).fetchall()
+        task_rows = conn.execute(
+            """SELECT DISTINCT entity_id FROM ai_tasks
+            WHERE status='pending_agent' AND entity_id IS NOT NULL"""
+        ).fetchall()
+    entity_ids = sorted({
+        int(row["entity_id"]) for row in [*rows, *task_rows] if row["entity_id"]
+    })
+    changed = 0
     for entity_id in entity_ids:
         with db() as conn:
-            entity = _entity_dict(conn.execute("SELECT * FROM entities WHERE id=?", (entity_id,)).fetchone())
+            entity = _entity_dict(
+                conn.execute("SELECT * FROM entities WHERE id=?", (entity_id,)).fetchone()
+            )
             if not entity:
                 continue
             before = conn.execute(
-                "SELECT COUNT(*) c FROM ai_tasks WHERE entity_id=? AND status='pending_agent'",
+                """SELECT COUNT(*) c FROM ai_tasks
+                WHERE entity_id=? AND status='pending_agent'""",
                 (entity_id,),
             ).fetchone()["c"]
             _consolidate_agent_tasks(conn, entity)
             after = conn.execute(
-                "SELECT COUNT(*) c FROM ai_tasks WHERE entity_id=? AND status='pending_agent'",
+                """SELECT COUNT(*) c FROM ai_tasks
+                WHERE entity_id=? AND status='pending_agent'""",
                 (entity_id,),
             ).fetchone()["c"]
-            if after < before:
-                merged += 1
-    return merged
+            if after != before:
+                changed += 1
+    return changed
 
 
 def _apply_event_result(
@@ -1109,10 +1155,14 @@ async def collect_entity(
                 )
                 analysis_targets.append((event_id, {"docs": docs_for_cluster}))
 
-        # 所有事件都至少要完成规则兜底定级；AI 只处理优先级最高的一批，控制成本。
+        # 所有事件都至少完成规则兜底定级。
+        # TRAE 队列模式不做条数截断：全部事件进入待处理，再由任务合并逻辑分批。
         analysis_targets.sort(key=lambda x: len(x[1]["docs"]), reverse=True)
         limit = max_events or config.AI_MAX_EVENTS
-        ai_targets = analysis_targets[:limit] if config.AI_ENABLED else []
+        if config.AI_MODE == "trae_agent":
+            ai_targets = analysis_targets
+        else:
+            ai_targets = analysis_targets[:limit] if config.AI_ENABLED else []
 
         semaphore = asyncio.Semaphore(2)
 
@@ -3014,12 +3064,14 @@ def submit_ai_task(task_id: int, payload: str | dict[str, Any]) -> dict[str, Any
         with db() as conn:
             for event_id, (facts, raw) in parsed.items():
                 _apply_event_result(conn, entity, event_id, facts, {**meta, "raw": raw})
-            recalc_entity(conn, entity_id)
             conn.execute(
                 """UPDATE ai_tasks SET status='agent_ok', provider=?, model=?,
                 response_json=?, error='', latency_ms=0 WHERE id=?""",
                 (meta["provider"], meta["model"], j(payload), task_id),
             )
+            # 若该实体还有 pending 事件（超过单任务上限），自动生成下一批任务。
+            _consolidate_agent_tasks(conn, entity)
+            recalc_entity(conn, entity_id)
         return get_entity_detail(entity_id)
     event_id = task.get("event_id")
     if not event_id:
@@ -3041,12 +3093,13 @@ def submit_ai_task(task_id: int, payload: str | dict[str, Any]) -> dict[str, Any
             "latency_ms": 0,
         }
         _apply_event_result(conn, entity, event_id, facts, meta)
-        recalc_entity(conn, entity_id)
         conn.execute(
             """UPDATE ai_tasks SET status='agent_ok', provider=?, model=?,
             response_json=?, error='', latency_ms=0 WHERE id=?""",
             (meta["provider"], meta["model"], j(raw), task_id),
         )
+        _consolidate_agent_tasks(conn, entity)
+        recalc_entity(conn, entity_id)
     return get_entity_detail(entity_id)
 
 
