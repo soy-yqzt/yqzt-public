@@ -2886,6 +2886,48 @@ def _ai_task_dict(row: sqlite3.Row) -> dict[str, Any]:
     return task
 
 
+def _refresh_agent_prompt(task: dict[str, Any]) -> None:
+    """旧任务升级后自动重建提示词，确保拿到最新严格输出格式。"""
+    meta = task.get("request_meta") or {}
+    if meta.get("promptVersion") == ai.AGENT_PROMPT_VERSION:
+        return
+    entity_id = task.get("entity_id")
+    event_ids = [int(x) for x in (meta.get("event_ids") or [])]
+    if not entity_id or not event_ids:
+        return
+    entity = get_entity(int(entity_id))
+    if not entity:
+        return
+    with db() as conn:
+        events = [
+            _event_dict(conn.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone())
+            for event_id in event_ids
+        ]
+        docs_map = {event_id: _event_documents(conn, event_id) for event_id in event_ids}
+    if any(not event for event in events) or not all(docs_map.get(event_id) for event_id in event_ids):
+        return
+    if len(event_ids) > 1:
+        built = ai.build_batch_task(
+            entity,
+            [(event, docs_map[event_id]) for event, event_id in zip(events, event_ids)],
+        )
+    else:
+        built = ai.build_task(entity, events[0], docs_map[event_ids[0]])
+    new_meta = {
+        **meta,
+        "system": built["system"],
+        "user": built["user"],
+        "instructions": built["instructions"],
+        "promptVersion": built.get("promptVersion") or ai.AGENT_PROMPT_VERSION,
+    }
+    with db() as conn:
+        conn.execute(
+            "UPDATE ai_tasks SET request_meta=? WHERE id=?",
+            (j(new_meta), task["id"]),
+        )
+    task["request_meta"] = new_meta
+
+
 def list_ai_tasks(status: str = "pending_agent", limit: int = 50) -> list[dict[str, Any]]:
     with db() as conn:
         rows = conn.execute(
@@ -2896,7 +2938,14 @@ def list_ai_tasks(status: str = "pending_agent", limit: int = 50) -> list[dict[s
             WHERE t.status=? ORDER BY t.id DESC LIMIT ?""",
             (status, limit),
         ).fetchall()
-    return [_ai_task_dict(r) for r in rows]
+    tasks = [_ai_task_dict(r) for r in rows]
+    if status == "pending_agent":
+        for task in tasks:
+            try:
+                _refresh_agent_prompt(task)
+            except Exception:  # noqa: BLE001 - 提示词重建失败不影响任务列表
+                continue
+    return tasks
 
 
 def get_ai_task(task_id: int) -> dict[str, Any]:

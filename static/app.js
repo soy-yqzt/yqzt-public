@@ -1306,6 +1306,10 @@
       toast("未检测到 events/facts 字段，请粘贴完整 JSON 结果", "error");
       return;
     }
+    if (output.includes("你是一名严谨的名人舆情定级事实抽取器") || output.trimStart().startsWith("实体：")) {
+      toast("请粘贴 TRAE 返回的 JSON 结果，不要粘贴第 1 步的任务提示词", "error");
+      return;
+    }
     // 不在前端做严格 JSON.parse：模型输出可能带代码块、反引号或尾逗号，
     // 统一交给后端修复与校验，避免误报“JSON 格式错误”。
     try {
