@@ -1792,8 +1792,15 @@ def _source_interval(meta: dict[str, Any], row: dict[str, Any] | None = None) ->
 
 
 def _ensure_hot_source_rows(conn: sqlite3.Connection) -> None:
+    weibo_row = conn.execute(
+        "SELECT interval_minutes FROM hot_source_config WHERE source_key='weibo'"
+    ).fetchone()
+    weibo_interval = int(weibo_row["interval_minutes"]) if weibo_row else None
     for key in IMPLEMENTED_HOT_SOURCES:
         meta = config.SOURCES.get(key, {})
+        interval = _source_interval(meta)
+        if key == "weibo_ent" and weibo_interval:
+            interval = weibo_interval
         conn.execute(
             """INSERT OR IGNORE INTO hot_source_config
             (source_key, enabled, interval_minutes, updated_at)
@@ -1801,10 +1808,16 @@ def _ensure_hot_source_rows(conn: sqlite3.Connection) -> None:
             (
                 key,
                 1 if meta.get("available") else 0,
-                _source_interval(meta),
+                interval,
                 now_iso(),
             ),
         )
+        if key == "weibo_ent" and weibo_interval:
+            conn.execute(
+                """UPDATE hot_source_config SET interval_minutes=?, updated_at=?
+                WHERE source_key=? AND interval_minutes != ?""",
+                (weibo_interval, now_iso(), key, weibo_interval),
+            )
 
 
 async def scan_hot(
@@ -1988,6 +2001,12 @@ def set_hot_source_config(
                 updated_at=excluded.updated_at""",
             (source_key, 1 if new_enabled else 0, new_interval, now_iso()),
         )
+        if source_key == "weibo":
+            conn.execute(
+                """UPDATE hot_source_config SET interval_minutes=?, updated_at=?
+                WHERE source_key='weibo_ent'""",
+                (new_interval, now_iso()),
+            )
     return hot_source_config()
 
 
