@@ -48,6 +48,14 @@ class BatchParseTests(unittest.TestCase):
         self.assertIn("已识别 1/2 个事件", str(ctx.exception))
         self.assertIn("717", str(ctx.exception))
 
+    def test_skeleton_only_is_rejected(self):
+        with self.assertRaises(ValueError) as ctx:
+            ai.parse_batch_output(
+                {"716": {"facts": [], "flags": []}, "717": {"facts": [], "flags": []}},
+                DOCS,
+            )
+        self.assertIn("所有事件的事实都为空", str(ctx.exception))
+
     def test_wrapped_string_payload(self):
         inner = json.dumps({"716": _event("A2", 22), "717": _event("A7", 0)})
         result = ai.parse_batch_output({"result": inner}, DOCS)

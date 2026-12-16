@@ -612,6 +612,17 @@ def _entry_event_id(entry: dict[str, Any]) -> int | None:
     return None
 
 
+def _is_empty_result(facts: dict[str, Any]) -> bool:
+    """判断单事件结果是否完全为空（仅命中任务模板时会出现）。"""
+    if any(facts.get(bucket) for bucket in ("A", "B", "C", "D")):
+        return False
+    if facts.get("red_flags"):
+        return False
+    if any((facts.get("flags") or {}).values()):
+        return False
+    return not (facts.get("tainted_candidate") or facts.get("cleared"))
+
+
 def parse_batch_output(
     payload: str | dict[str, Any] | list[Any],
     event_docs: dict[int, list[dict[str, Any]]],
@@ -691,6 +702,11 @@ def parse_batch_output(
             f"已识别 {len(results)}/{len(event_docs)} 个事件，缺少："
             f"{', '.join(str(x) for x in missing)}。"
             '请确认返回对象以事件ID为键，例如 {"716": {"facts": [...]}}。'
+        )
+    if len(results) > 1 and all(_is_empty_result(facts) for facts, _ in results.values()):
+        raise ValueError(
+            "所有事件的事实都为空，疑似只返回了任务模板。"
+            "请为每个事件填写 facts 后重新提交。"
         )
     return results
 
