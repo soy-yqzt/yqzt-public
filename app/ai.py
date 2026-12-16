@@ -532,6 +532,20 @@ def build_batch_task(
     }
 
 
+def _unwrap_wrapped_text(raw: Any) -> Any:
+    """兼容客户端把 JSON 再包一层字符串：{"result": "{\"facts\":...}"}。"""
+    if not isinstance(raw, dict) or "facts" in raw:
+        return raw
+    for key in ("result", "data", "output", "response", "content"):
+        value = raw.get(key)
+        if isinstance(value, str) and "{" in value:
+            try:
+                return _parse_json(value)
+            except Exception:  # noqa: BLE001 - 解析失败时保持原样
+                return raw
+    return raw
+
+
 def _unwrap_event_payload(raw: Any) -> Any:
     """兼容 {"result": {...}} / {"data": {...}} 等外层包裹。"""
     if not isinstance(raw, dict):
@@ -558,6 +572,7 @@ def parse_output(
         raise ValueError("输出必须是 JSON 对象或 JSON 字符串")
     if isinstance(raw, list) and len(raw) == 1 and isinstance(raw[0], dict):
         raw = raw[0]
+    raw = _unwrap_wrapped_text(raw)
     raw = _unwrap_event_payload(raw)
     if not isinstance(raw, dict):
         raise ValueError("输出必须是 JSON 对象")
@@ -614,6 +629,7 @@ def parse_batch_output(
         raw: Any = _parse_json(payload)
     else:
         raw = payload
+    raw = _unwrap_wrapped_text(raw)
     if isinstance(raw, dict):
         for key in ("result", "data"):
             value = raw.get(key)

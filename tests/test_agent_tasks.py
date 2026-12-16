@@ -48,6 +48,11 @@ class BatchParseTests(unittest.TestCase):
         self.assertIn("已识别 1/2 个事件", str(ctx.exception))
         self.assertIn("717", str(ctx.exception))
 
+    def test_wrapped_string_payload(self):
+        inner = json.dumps({"716": _event("A2", 22), "717": _event("A7", 0)})
+        result = ai.parse_batch_output({"result": inner}, DOCS)
+        self.assertEqual(sorted(result), [716, 717])
+
     def test_keyed_fact_list_and_missing_facts_entry(self):
         result = ai.parse_batch_output(
             {
