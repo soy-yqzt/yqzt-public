@@ -768,7 +768,8 @@ def _merge_doc_into_event(
 def _events_are_same(a: dict[str, Any], b: dict[str, Any]) -> bool:
     """判断两条事件是否指向同一件事（保守口径，避免误合并）。"""
     if a.get("fingerprint") and a.get("fingerprint") == b.get("fingerprint"):
-        return True
+        # 同名事件仍要求时间接近，避免把不同年份的同类事件合并。
+        return _date_close(a.get("occurred_at"), b.get("occurred_at"), 120)
     if not _date_close(a.get("occurred_at"), b.get("occurred_at"), 60):
         return False
     anchors_a = event_anchors(a.get("title") or "")
