@@ -157,77 +157,88 @@ def cmd_rejudge(args: argparse.Namespace) -> None:
     roles: Counter[str] = Counter()
     changes: list[tuple[int, str, str, str, int, int]] = []
     entity_ids: set[int] = set()
+    scanned = 0
     with db() as conn:
-        entities = {
-            int(row["id"]): services._entity_dict(row)
-            for row in conn.execute("SELECT * FROM entities").fetchall()
-        }
-        sql = "SELECT * FROM events WHERE archived_at IS NULL ORDER BY entity_id, id"
-        params: list[object] = []
-        if args.limit:
-            sql += " LIMIT ?"
-            params.append(int(args.limit))
-        rows = conn.execute(sql, params).fetchall()
-        for row in rows:
-            event = services._event_dict(row)
-            entity = entities.get(int(event["entity_id"]))
-            if not entity:
-                stats["无实体"] += 1
+        all_entity_ids = [
+            int(row["id"]) for row in conn.execute("SELECT id FROM entities ORDER BY id").fetchall()
+        ]
+    if args.limit:
+        all_entity_ids = all_entity_ids[: int(args.limit)]
+    # 按实体分批提交，避免单个长事务锁库，也避免超时后整体回滚。
+    for index, entity_id in enumerate(all_entity_ids, 1):
+        with db() as conn:
+            entity_row = conn.execute("SELECT * FROM entities WHERE id=?", (entity_id,)).fetchone()
+            if not entity_row:
                 continue
-            docs = services._event_documents(conn, event["id"])
-            facts = event.get("facts") if isinstance(event.get("facts"), dict) else {}
-            if event.get("ai_status") != "ai" or not facts:
-                if not docs:
-                    stats["无文档"] += 1
+            entity = services._entity_dict(entity_row)
+            event_rows = conn.execute(
+                "SELECT * FROM events WHERE entity_id=? AND archived_at IS NULL ORDER BY id",
+                (entity_id,),
+            ).fetchall()
+            for row in event_rows:
+                scanned += 1
+                event = services._event_dict(row)
+                docs = services._event_documents(conn, event["id"])
+                facts = event.get("facts") if isinstance(event.get("facts"), dict) else {}
+                if event.get("ai_status") != "ai" or not facts:
+                    if not docs:
+                        stats["无文档"] += 1
+                        continue
+                    facts = build_heuristic_facts(entity, docs)
+                    stats["重建规则事实"] += 1
+                if not facts:
+                    stats["无事实"] += 1
                     continue
-                facts = build_heuristic_facts(entity, docs)
-                stats["重建规则事实"] += 1
-            if not facts:
-                stats["无事实"] += 1
-                continue
-            text = " ".join([
-                event.get("title") or "",
-                event.get("summary") or "",
-                *[
-                    f"{doc.get('title') or ''} {doc.get('snippet') or ''}"
-                    for doc in docs
-                ],
-            ])
-            role, note = entity_subject_role(text, entity.get("name") or "", entity.get("aliases") or [])
-            roles[role] += 1
-            existing = str(facts.get("subject_role") or "unknown")
-            if role in {"related", "third_party", "plaintiff", "victim"} and existing not in {
-                "related", "third_party", "plaintiff", "victim",
-            }:
-                facts = {**facts, "subject_role": role, "subject_note": note}
-            elif role == "self" and existing == "unknown":
-                facts = {**facts, "subject_role": "self", "subject_note": note}
-            result = grading.evaluate_level(entity, facts)
-            changed = (
-                event.get("level") != result["level"]
-                or int(event.get("level_score") or 0) != result["levelScore"]
-                or bool(event.get("tainted")) != result["tainted"]
-            )
-            if changed:
-                stats["等级变化"] += 1
-                entity_ids.add(int(entity["id"]))
-                changes.append((
-                    int(event["id"]), entity.get("name") or "", event.get("title") or "",
-                    event.get("level") or "None", int(event.get("level_score") or 0),
-                    result["levelScore"],
-                ))
-            else:
-                stats["未变化"] += 1
-            if args.apply:
-                services._apply_event_result(
-                    conn, entity, int(event["id"]), facts, {"status": "rejudge"}
+                text = " ".join([
+                    event.get("title") or "",
+                    event.get("summary") or "",
+                    *[
+                        f"{doc.get('title') or ''} {doc.get('snippet') or ''}"
+                        for doc in docs
+                    ],
+                ])
+                role, note = entity_subject_role(
+                    text, entity.get("name") or "", entity.get("aliases") or []
                 )
-        if args.apply:
-            for entity_id in sorted(entity_ids):
+                roles[role] += 1
+                existing = str(facts.get("subject_role") or "unknown")
+                if role in {"related", "third_party", "plaintiff", "victim"} and existing not in {
+                    "related", "third_party", "plaintiff", "victim",
+                }:
+                    facts = {**facts, "subject_role": role, "subject_note": note}
+                elif role == "self" and existing == "unknown":
+                    facts = {**facts, "subject_role": "self", "subject_note": note}
+                result = grading.evaluate_level(entity, facts)
+                changed = (
+                    event.get("level") != result["level"]
+                    or int(event.get("level_score") or 0) != result["levelScore"]
+                    or bool(event.get("tainted")) != result["tainted"]
+                )
+                if changed:
+                    stats["等级变化"] += 1
+                    entity_ids.add(int(entity["id"]))
+                    changes.append((
+                        int(event["id"]), entity.get("name") or "", event.get("title") or "",
+                        event.get("level") or "None", int(event.get("level_score") or 0),
+                        result["levelScore"],
+                    ))
+                else:
+                    stats["未变化"] += 1
+                if args.apply:
+                    services._apply_event_result(
+                        conn, entity, int(event["id"]), facts, {"status": "rejudge"}
+                    )
+            if args.apply:
                 services._merge_same_events(conn, entity_id)
                 services.recalc_entity(conn, entity_id)
+        if index % 10 == 0:
+            print(
+                f"进度：{index}/{len(all_entity_ids)} 个实体，{scanned} 条事件，"
+                f"变化 {stats['等级变化']} 条",
+                flush=True,
+            )
 
-    print("扫描事件：", len(rows))
+    print("扫描事件：", scanned)
     print("统计：", dict(stats))
     print("主体归属：", dict(roles))
     for item in changes[:30]:
@@ -250,7 +261,7 @@ def main() -> None:
 
     rejudge = sub.add_parser("rejudge", help="按当前规则重判历史事件（不重新调用 AI）")
     rejudge.add_argument("--apply", action="store_true", help="写入数据库（默认只试运行）")
-    rejudge.add_argument("--limit", type=int, default=0, help="只处理前 N 条事件，便于分批验证")
+    rejudge.add_argument("--limit", type=int, default=0, help="只处理前 N 个实体，便于分批验证")
     rejudge.set_defaults(func=cmd_rejudge)
 
     args = parser.parse_args()
