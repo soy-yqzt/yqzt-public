@@ -183,6 +183,39 @@ class ConsolidateTests(unittest.TestCase):
         self.assertEqual(meta["event_ids"], list(range(1, ai.AGENT_BATCH_MAX_EVENTS + 1)))
         self.assertEqual(meta["promptVersion"], ai.AGENT_PROMPT_VERSION)
 
+    def test_same_events_merge_after_ai(self):
+        entity_id = self._seed(0)
+        with db() as conn:
+            now = now_iso()
+            ids = []
+            titles = ["某艺人被曝偷税并道歉", "某艺人被曝偷税后道歉"]
+            for index, title in enumerate(titles):
+                cur = conn.execute(
+                    """INSERT INTO events
+                    (entity_id, fingerprint, title, occurred_at, first_seen_at,
+                     last_seen_at, created_at, updated_at)
+                    VALUES (?,?,?,?,?,?,?,?)""",
+                    (entity_id, f"fp-{index}", title, "2024-01-01",
+                     now, now, now, now),
+                )
+                event_id = cur.lastrowid
+                ids.append(event_id)
+                conn.execute(
+                    """INSERT INTO documents
+                    (event_id, entity_id, title, url, source, authority,
+                     published_at, fetched_at, snippet)
+                    VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (event_id, entity_id, title,
+                     f"https://e.com/{index}", "测试", 50, "2024-01-01", now, "s"),
+                )
+            merged = services._merge_same_events(conn, entity_id)
+            rows = conn.execute(
+                "SELECT id, source_count FROM events WHERE entity_id=?", (entity_id,)
+            ).fetchall()
+        self.assertEqual(merged, 1)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["source_count"], 2)
+
     def test_single_pending_event_creates_task(self):
         entity_id = self._seed(1)
         entity = services.get_entity(entity_id)

@@ -8,6 +8,11 @@ from app import services
 from app.db import db, init_db, now_iso
 
 
+class HotSourceOrderTest(unittest.TestCase):
+    def test_weibo_entertainment_is_second(self):
+        self.assertEqual(services.HOT_SOURCE_ORDER[:2], ["微博热搜", "微博文娱榜"])
+
+
 class HotNegativeDetectionTest(unittest.TestCase):
     def test_detects_named_celebrity_negative_item(self):
         items = [

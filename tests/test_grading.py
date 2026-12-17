@@ -7,7 +7,7 @@ from __future__ import annotations
 import unittest
 from datetime import date
 
-from app import grading
+from app import grading, textutil
 
 
 def basis(
@@ -42,6 +42,37 @@ def facts(**kwargs) -> dict:
     }
     base.update(kwargs)
     return base
+
+
+class SubjectRoleTest(unittest.TestCase):
+    def test_related_party(self) -> None:
+        role, _ = textutil.entity_subject_role(
+            "林更新前女友王柳雯吸毒被抓，警方公示拘留十日", "林更新"
+        )
+        self.assertEqual(role, "related")
+
+    def test_entity_response_is_not_related_party(self) -> None:
+        role, _ = textutil.entity_subject_role(
+            "林更新回应前女友吸毒被抓：已分手多年", "林更新"
+        )
+        self.assertEqual(role, "self")
+
+    def test_infringement_victim(self) -> None:
+        role, _ = textutil.entity_subject_role(
+            "侵权王鹤棣品牌一审被判赔7000元", "王鹤棣"
+        )
+        self.assertEqual(role, "victim")
+
+    def test_multi_entity_title_shift(self) -> None:
+        role, _ = textutil.entity_subject_role(
+            "白敬亭偷税?吴磊恋情?丁程鑫合作 这段视频真正夸的是丁程鑫，其他人是剪辑拼接",
+            "白敬亭",
+        )
+        self.assertEqual(role, "third_party")
+
+    def test_civil_judgment_is_not_conviction(self) -> None:
+        self.assertFalse(textutil._has_conviction("侵权案一审被判赔7000元并道歉"))
+        self.assertTrue(textutil._has_conviction("因故意伤害罪被判处有期徒刑三年"))
 
 
 class ThresholdTest(unittest.TestCase):
@@ -112,10 +143,54 @@ class RedFlagTest(unittest.TestCase):
 
     def test_red_flag_with_evidence_but_no_basis_pending(self) -> None:
         result = grading.evaluate_level(
-            {}, facts(red_flags=[{"code": "R1", "evidence_ids": ["b1"]}])
+            {},
+            facts(
+                red_flags=[{"code": "R1", "evidence_ids": ["b1"]}],
+                flags={"hasDomesticCriminalJudgment": True},
+                risk_signals={"conviction": True},
+            ),
         )
         self.assertEqual(result["level"], "red")
         self.assertEqual(result["evalStatus"], "pending_review")
+
+    def test_civil_judgment_never_r1(self) -> None:
+        result = grading.evaluate_level(
+            {},
+            facts(
+                red_flags=[{"code": "R1", "evidence_ids": ["b1"]}],
+                level_basis=[basis("judgment", title="侵权案一审判决赔偿7000元")],
+            ),
+        )
+        self.assertNotEqual(result["level"], "red")
+        self.assertIsNone(result["redFlag"])
+
+    def test_related_party_penalty_not_entity_taint(self) -> None:
+        result = grading.evaluate_level(
+            {},
+            facts(
+                A=[{"code": "A2", "score": 30}],
+                red_flags=[{"code": "R2", "evidence_ids": ["b1"], "reason": "吸毒行政拘留"}],
+                flags={"hasDomesticAdministrativePenalty": True},
+                level_basis=[basis("penalty", title="林更新前女友吸毒被行政拘留")],
+                risk_signals={"drug_confirmed": True},
+                subject_role="related",
+            ),
+        )
+        self.assertNotEqual(result["level"], "red")
+        self.assertFalse(result["tainted"])
+
+    def test_plaintiff_cannot_be_red(self) -> None:
+        result = grading.evaluate_level(
+            {},
+            facts(
+                A=[{"code": "A2", "score": 30}],
+                red_flags=[{"code": "R1", "evidence_ids": ["b1"]}],
+                level_basis=[basis("judgment", title="侵权王鹤棣品牌一审被判赔7000元")],
+                subject_role="victim",
+            ),
+        )
+        self.assertNotEqual(result["level"], "red")
+        self.assertFalse(result["tainted"])
 
 
 class FloorTest(unittest.TestCase):

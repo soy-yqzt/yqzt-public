@@ -155,20 +155,120 @@ def _has_any(text: str, words: Iterable[str]) -> bool:
     return any(word in text for word in words)
 
 
+_CRIMINAL_MARKERS = (
+    "有期徒刑", "无期徒刑", "死刑", "拘役", "管制", "获刑", "判刑",
+    "定罪", "罪名成立", "有罪", "监禁", "缓刑", "刑事",
+)
+_CIVIL_MARKERS = (
+    "赔偿", "赔款", "赔礼道歉", "侵权", "民事", "经济纠纷", "合同纠纷",
+    "劳动争议", "离婚", "抚养", "财产分割", "债务", "借贷", "欠款",
+    "商标", "著作权", "名誉权", "肖像权", "不正当竞争", "强制执行",
+    "失信", "限制消费", "调解", "和解",
+)
 _CONVICTION_PATTERN = re.compile(
-    r"(?:判处|判刑|获刑|有期徒刑|无期徒刑|定罪|罪名成立|有罪|监禁)"
-    r"|被判(?!罚|越位|点球|犯规|无效|出局)"
+    r"(?:判处(?!赔偿|赔款|赔礼道歉)|判刑|获刑|有期徒刑|无期徒刑|死刑"
+    r"|拘役|管制|定罪|罪名成立|有罪|监禁|缓刑)"
+    r"|被判(?!罚|赔|越位|点球|犯规|无效|出局)"
     r"|判\s*[一二三四五六七八九十百0-9]+\s*年"
 )
 
 
 def _has_conviction(text: str) -> bool:
-    """识别刑事定罪表述，排除体育判罚、民事胜诉等误命中。"""
+    """识别刑事定罪表述，严格排除民事赔偿、侵权、合同纠纷等误命中。"""
     if not text:
         return False
     if any(word in text for word in ("判罚", "黄牌", "红牌", "越位", "点球", "犯规")):
         return False
+    if not any(word in text for word in _CRIMINAL_MARKERS):
+        return False
     return bool(_CONVICTION_PATTERN.search(text))
+
+
+_RELATED_ENTITY_RE = re.compile(
+    r"(?:前女友|前男友|女友|男友|前妻|前夫|妻子|丈夫|老婆|老公"
+    r"|父亲|母亲|父母|爸爸|妈妈|儿子|女儿|哥哥|姐姐|弟弟|妹妹"
+    r"|家人|亲属|家族|工作室|经纪公司|旗下公司|所属公司|公司|品牌"
+    r"|粉丝|球迷|队友|员工|经纪人|助理|合伙人)"
+)
+_NEGATIVE_ACTION_RE = re.compile(
+    r"(?:被罚|被判|获刑|判刑|被判处|被拘留|被处罚|涉嫌|偷税|逃税|嫖娼|吸毒"
+    r"|强奸|猥亵|封杀|封禁|塌房|立案|被捕|判决|处罚|拘留|罚款|追缴"
+    r"|强制执行|失信|被执行|出轨|代孕|家暴)"
+)
+_PLAINTIFF_RE = re.compile(
+    r"(?:起诉|状告|控诉|提告|维权|原告|索赔|胜诉|获赔|告赢)"
+)
+_INFRINGEMENT_RE = re.compile(r"(?:侵权|冒用|擅用|盗用|未经.{0,8}同意)")
+_SUBJECT_SHIFT_RE = re.compile(
+    r"(?:真正|实际|其实|事实上)(?:上)?(?:在)?"
+    r"(?:夸|说|讲|提到|曝光|报道|批评|指责|针对)?的?(?:是|为|指向)"
+    r"([\u4e00-\u9fa5A-Za-z0-9·]{2,8})"
+)
+
+
+def subject_shift_target(text: str) -> str:
+    """提取“真正/实际上……是某某”句式里的实际主体。"""
+    match = _SUBJECT_SHIFT_RE.search(clean_text(text))
+    return match.group(1) if match else ""
+
+
+def entity_subject_role(
+    text: str,
+    name: str,
+    aliases: list[str] | None = None,
+) -> tuple[str, str]:
+    """判断负面事实的主体是否是实体本人。
+
+    返回 (role, note)：
+    - self：实体本人是违法/被处罚/被告主体；
+    - related：负面主体是关联人员或关联公司（前女友、父母、工作室等）；
+    - plaintiff：实体是起诉/维权方；
+    - victim：实体是被侵权方；
+    - unknown：无法判断。
+    """
+    text = clean_text(text)
+    terms = [term for term in [name, *(aliases or [])] if term]
+    if not text or not terms:
+        return "unknown", ""
+    # 标题罗列多个名字、正文实际在讲另一个人（如“真正夸的是某某”）。
+    shift = _SUBJECT_SHIFT_RE.search(text)
+    if shift and not any(term in shift.group(1) for term in terms):
+        return "third_party", f"正文实际指向{shift.group(1)}"
+    for term in terms:
+        escaped = re.escape(term)
+        if re.search(_PLAINTIFF_RE.pattern + r".{0,12}" + escaped, text) or re.search(
+            escaped + r".{0,12}(?:起诉|状告|控诉|提告|维权|索赔|胜诉|获赔|告赢|原告)",
+            text,
+        ):
+            return "plaintiff", "实体为起诉/维权方"
+        if re.search(_INFRINGEMENT_RE.pattern + r".{0,8}" + escaped, text) or re.search(
+            escaped + r".{0,12}(?:肖像权|姓名权|名誉权|著作权).{0,8}(?:侵权|被侵权)",
+            text,
+        ):
+            return "victim", "实体为被侵权方"
+    self_hit = False
+    related_hit = False
+    for term in terms:
+        for match in re.finditer(re.escape(term), text):
+            tail = text[match.end():match.end() + 24]
+            action = _NEGATIVE_ACTION_RE.search(tail)
+            if not action:
+                continue
+            related = _RELATED_ENTITY_RE.search(tail)
+            if related and related.start() <= 6 and related.start() <= action.start():
+                between = tail[:action.start()]
+                # “林更新回应前女友吸毒”这类是本人回应，不是关联人员被处罚。
+                if re.search(r"(回应|否认|澄清|声明|辟谣|发声|表态)", between):
+                    self_hit = True
+                else:
+                    related_hit = True
+            else:
+                self_hit = True
+    if self_hit:
+        return "self", ""
+    if related_hit:
+        return "related", "负面主体为关联人员或关联公司"
+    return "unknown", ""
 
 
 def _clamp(value: int, low: int, high: int) -> int:
@@ -505,6 +605,14 @@ def build_heuristic_facts(
         and any(term and term in title_text for term in entity_terms)
     )
 
+    # 负面事实的主体归属：本人 / 关联人员或关联公司 / 原告维权方 / 被侵权方。
+    subject_role, subject_note = entity_subject_role(strong_text, name, entity_terms)
+    shift_target = subject_shift_target(combined)
+    if shift_target and not any(term and term in shift_target for term in entity_terms):
+        subject_role, subject_note = "third_party", f"正文实际指向{shift_target}"
+    if subject_role in {"plaintiff", "victim"}:
+        cleared_for_entity = not _has_any(title_text, ["被罚", "处罚", "获刑", "判刑", "拘留", "罚款", "追缴"])
+
     # 第三方违法/纠纷：粉丝、球迷、嫌疑人、外挂制售者等受到处罚，不应算到名人/IP 头上。
     third_party_action = bool(re.search(
         r"(?:粉丝|球迷|网友|主犯|嫌疑人|犯罪嫌疑人|外挂|制售|前DJ|男友|老公|前夫"
@@ -513,14 +621,24 @@ def build_heuristic_facts(
         r"(?:被判|获刑|判刑|罚款|处罚|拘留|被捕|立案|调查|嫖娼|吸毒|出轨|诈骗|抓获|破获)",
         strong_text,
     ))
-    entity_penalized = bool(name and re.search(
-        re.escape(name) + r".{0,10}"
-        r"(?:被罚|被判|获刑|被判处|被拘留|被处罚|涉嫌|偷税|逃税|嫖娼|吸毒|强奸|淫乱|塌房|封杀|封禁)",
-        strong_text,
-    ))
+    entity_penalized = subject_role == "self" or (
+        subject_role == "unknown"
+        and bool(name and re.search(
+            re.escape(name) + r".{0,6}"
+            r"(?:被罚|被判|获刑|被判处|被拘留|被处罚|涉嫌|偷税|逃税|嫖娼|吸毒|强奸|淫乱|塌房|封杀|封禁)",
+            strong_text,
+        ))
+    )
+    # 关联人员/关联公司的处罚：不认定为实体本人处罚，但保留传播热度作为连带影响。
+    related_only = (
+        subject_role == "related"
+        and not entity_penalized
+        and not cleared_for_entity
+    )
     third_party_only = (
-        (third_party_action and not entity_penalized and not cleared_for_entity)
+        (third_party_action and not entity_penalized and not related_only and not cleared_for_entity)
         or (entity_plaintiff and not cleared_for_entity)
+        or (subject_role in {"plaintiff", "victim"} and not cleared_for_entity)
     )
     if third_party_only:
         court = penalty = False
@@ -528,13 +646,19 @@ def build_heuristic_facts(
         platform_action = brand_action = False
         political = insult = discipline = academic = False
         hot = False
+    if related_only:
+        court = penalty = False
+        official_media = works_removed = boycott = False
+        platform_action = brand_action = False
+        political = insult = discipline = academic = False
+        # 保留 hot / C 维度，用于体现“连带舆情影响”。
 
     # ---------------- A 维度：取最高主因 ----------------
     a_facts: list[dict[str, Any]] = []
     a_code = ""
     a_score = 0
     a_desc = ""
-    if third_party_only:
+    if third_party_only or related_only:
         a_code, a_desc = "", ""
     elif cleared_for_entity:
         a_code, a_desc = "A7", "已证伪/已澄清的不实指控"
@@ -549,7 +673,7 @@ def build_heuristic_facts(
             a_score -= 4
         if overseas_judgments and not domestic_judgments:
             a_score -= 4
-    elif _has_any(strong_text, config.NEGATIVE_TERMS["A2"]):
+    elif _has_any(strong_text, config.NEGATIVE_TERMS["A2"]) and (penalty or court):
         a_code, a_desc = "A2", "行政/地区司法处罚"
         a_score = 25 + (5 if (penalty or court) else 0)
         if overseas_penalties and not domestic_penalties:
@@ -588,19 +712,32 @@ def build_heuristic_facts(
     # ---------------- B 维度 ----------------
     b_facts: list[dict[str, Any]] = []
     official_basis = basis_ids_for(lambda b: b["type"] in {"judgment", "penalty", "official_statement", "central_media", "industry_action"})
-    if cleared_for_entity:
+    if related_only:
+        pass
+    elif cleared_for_entity:
         b_facts.append({"code": "B6", "desc": "澄清/胜诉/撤回指控", "score": -5, "evidence_ids": basis_ids_for(lambda b: b["type"] in {"court_win", "official_clear", "penalty_revoked", "allegation_withdrawn", "media"})[:3], "confidence": 0.62, "source": "rule"})
     elif _has_any(combined, ["全网封杀", "全网下架"]) and boycott and works_removed:
         b_facts.append({"code": "B0", "desc": "官方定性+全网封杀+作品下架", "score": 30, "evidence_ids": official_basis[:3], "confidence": 0.7, "source": "rule"})
     else:
         if court:
-            if domestic_judgments:
+            criminal = _has_conviction(strong_text)
+            if domestic_judgments and criminal:
                 b2 = 27
-            elif overseas_judgments:
+            elif overseas_judgments and criminal:
                 b2 = 17
-            else:
+            elif criminal:
                 b2 = 22
-            b_facts.append({"code": "B2", "desc": "司法判决", "score": b2, "evidence_ids": basis_ids_for(lambda b: b["type"] == "judgment")[:3], "confidence": 0.72, "source": "rule"})
+            else:
+                # 民事判决（赔偿/侵权/合同/债务等）不等同于刑事定罪。
+                b2 = 12
+            b_facts.append({
+                "code": "B2",
+                "desc": "司法判决" if criminal else "民事判决/经济纠纷",
+                "score": b2,
+                "evidence_ids": basis_ids_for(lambda b: b["type"] == "judgment")[:3],
+                "confidence": 0.72 if criminal else 0.6,
+                "source": "rule",
+            })
         elif penalty:
             if domestic_penalties:
                 b2 = 25
@@ -641,8 +778,8 @@ def build_heuristic_facts(
     d_facts: list[dict[str, Any]] = []
     if hard_clear_title:
         d_facts.append({"code": "cleared", "desc": "被造谣且已澄清/胜诉", "score": -10, "evidence_ids": basis_ids_for(lambda b: b["type"] == "official_clear")[:2], "confidence": 0.65, "source": "rule"})
-    if third_party_only:
-        d_facts.append({"code": "involved", "desc": "第三方违法/纠纷被牵连", "score": -8, "evidence_ids": [], "confidence": 0.55, "source": "rule"})
+    if third_party_only or related_only:
+        d_facts.append({"code": "involved", "desc": "关联人员/第三方违法被牵连" if related_only else "第三方违法/纠纷被牵连", "score": -8, "evidence_ids": [], "confidence": 0.55, "source": "rule"})
     if involved:
         d_facts.append({"code": "involved", "desc": "被牵连的第三方", "score": -8, "evidence_ids": [], "confidence": 0.5, "source": "rule"})
     if apology:
@@ -687,7 +824,7 @@ def build_heuristic_facts(
             "偷税", "逃税", "偷逃税", "追缴", "罚款",
         ]))
         or (official_media and boycott and works_removed)
-    ) and not third_party_only
+    ) and not third_party_only and not related_only
     tainted_ids = [
         b["id"] for b in basis
         if b.get("domestic") and b["type"] in {"judgment", "penalty", "industry_action", "central_media"}
@@ -696,23 +833,23 @@ def build_heuristic_facts(
     flags = {
         "hasDomesticCriminalJudgment": bool(
             domestic_judgments and _has_conviction(strong_text)
-        ) and not third_party_only,
+        ) and not third_party_only and not related_only,
         "hasDomesticAdministrativePenalty": bool(
             domestic_penalties and _has_any(strong_text, [
                 "税务", "公安", "文旅", "广电", "行政处罚", "行政拘留",
                 "偷税", "逃税", "偷逃税", "追缴", "罚款",
             ])
-        ) and not third_party_only,
+        ) and not third_party_only and not related_only,
         "hasOfficialMediaNaming": bool(official_media),
         "hasIndustryBoycott": bool(boycott),
         "hasWorksRemoved": bool(works_removed),
         "hasPoliticalSensitivity": bool(political),
         "nationalHeat": bool(hot),
-        "seriousAllegation": bool(serious),
-        "officialAcademic": bool(academic and _has_any(strong_text, ["官方", "撤销", "处罚", "通报"])),
-        "unclarifiedRumor": bool(rumor and not cleared),
+        "seriousAllegation": bool(serious) and not third_party_only and not related_only,
+        "officialAcademic": bool(academic and _has_any(strong_text, ["官方", "撤销", "处罚", "通报"])) and not related_only,
+        "unclarifiedRumor": bool(rumor and not cleared) and not third_party_only and not related_only,
         "officialAction": bool(
-            (not third_party_only)
+            (not third_party_only and not related_only)
             and (
                 discipline or penalty or platform_action or works_removed
                 or _has_conviction(strong_text)
@@ -736,5 +873,7 @@ def build_heuristic_facts(
         "risk_signals": detect_risk_signals(combined),
         "evidence_at": max([b["date"] for b in basis], default=None),
         "market_scope": market_scope,
+        "subject_role": subject_role,
+        "subject_note": subject_note,
         "ai_status": "rule_fallback",
     }

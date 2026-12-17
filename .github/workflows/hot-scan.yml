@@ -37,7 +37,8 @@ jobs:
       - name: Run hot scan
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          AI_MODE: rule
+          # 不写死 AI_MODE：由数据库中的后台 AI 设置决定，
+          # 队列模式生成 TRAE 待处理任务，API 模式自动判定，规则模式规则兜底。
           TZ: Asia/Shanghai
           DATA_DIR: ${{ github.workspace }}/data
           DB_PATH: ${{ github.workspace }}/data/yqzt.db

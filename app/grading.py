@@ -15,7 +15,7 @@ from typing import Any
 from .config import LEVEL_LABELS
 from .textutil import detect_risk_signals
 
-RULE_VERSION = "3.1.0"
+RULE_VERSION = "3.2.0"
 
 # 合作风险“一票否决”类别：已定案即判红，不再按普通 A 级降为橙。
 VETO_SIGNALS = {
@@ -262,6 +262,8 @@ def _normalize_facts(facts: dict[str, Any] | None) -> dict[str, Any]:
         "risk_signals": facts.get("risk_signals") if isinstance(facts.get("risk_signals"), dict) else {},
         "evidence_at": facts.get("evidence_at") or facts.get("evidenceAt"),
         "market_scope": facts.get("market_scope"),
+        "subject_role": str(facts.get("subject_role") or facts.get("subjectRole") or "unknown").strip().lower(),
+        "subject_note": str(facts.get("subject_note") or facts.get("subjectNote") or "")[:300],
     }
 
 
@@ -299,6 +301,9 @@ def _recovery_eligible_at(facts: dict[str, Any]) -> str | None:
 def judge_tainted(entity: dict[str, Any] | None, facts: dict[str, Any]) -> bool:
     entity = entity or {}
     if facts["cleared"]:
+        return False
+    # 关联人员/原告/第三方的处罚不属于实体本人的劣迹。
+    if facts.get("subject_role") in {"related", "third_party", "plaintiff", "victim"}:
         return False
     flags = facts["flags"]
     if flags["hasDomesticCriminalJudgment"]:
@@ -361,6 +366,9 @@ def _valid_red_flags(facts: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _fact_risk_signals(facts: dict[str, Any]) -> dict[str, bool]:
+    # 关联人员/原告/第三方的负面事实不能反过来触发实体本人的风险信号。
+    if facts.get("subject_role") in {"related", "third_party", "plaintiff", "victim"}:
+        return {"cleared": bool(facts.get("cleared"))}
     signals = dict(facts.get("risk_signals") or {})
     if facts.get("cleared"):
         signals["cleared"] = True
@@ -534,8 +542,16 @@ def _refine_red_flags(
                 code, reason = "R2", "境内行政处罚"
             else:
                 continue
+        if code == "R1" and not signals.get("conviction"):
+            # 民事赔偿、侵权、合同/经济纠纷不是刑事定罪，不能保留 R1。
+            if administrative or any(word in reason for word in ("罚款", "追缴", "行政处罚", "赔偿", "侵权")):
+                code, reason = "R2" if administrative else ""
+            else:
+                code = ""
         if code == "R1" and administrative and not confirmed and not signals.get("conviction"):
             code, reason = "R2", "境内行政处罚"
+        if not code:
+            continue
         if code in seen:
             continue
         seen.add(code)
@@ -608,6 +624,35 @@ def evaluate_level(
         valid_clear = any(b.get("type") in HARD_EVIDENCE_TYPES for b in facts["cleared_basis"])
         if not valid_clear:
             facts["cleared"] = False
+
+    # 0.1 主体归属守卫：关联人员/第三方/原告/被侵权方的处罚或判决，
+    # 不得作为实体本人的违法事实与红线；关联人员仅保留传播热度作为连带影响。
+    role = facts.get("subject_role") or "unknown"
+    if role in {"related", "third_party", "plaintiff", "victim"}:
+        facts["A"] = []
+        facts["B"] = []
+        facts["red_flags"] = []
+        facts["tainted_candidate"] = False
+        facts["tainted_basis_ids"] = []
+        for flag in (
+            "hasDomesticCriminalJudgment", "hasDomesticAdministrativePenalty",
+            "officialAction", "seriousAllegation", "unclarifiedRumor",
+            "officialAcademic", "hasOfficialMediaNaming", "hasIndustryBoycott",
+            "hasWorksRemoved",
+        ):
+            facts["flags"][flag] = False
+        if role != "related":
+            facts["C"] = []
+            facts["flags"]["nationalHeat"] = False
+        if not any(item.get("code") == "involved" for item in facts["D"]):
+            facts["D"].append({
+                "code": "involved",
+                "desc": "关联人员/第三方舆情连带影响" if role == "related" else "非实体本人负面",
+                "score": -8,
+                "evidence_ids": [],
+                "confidence": 0.6,
+                "source": "guard",
+            })
 
     basis_red = has_valid_basis(facts["level_basis"], "red")
     signals = _fact_risk_signals(facts)

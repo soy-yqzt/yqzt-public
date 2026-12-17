@@ -14,9 +14,11 @@ import sqlite3
 from . import ai, config, grading, rules, scrapers
 from .db import db, decode_json_fields, j, log_ai_task, log_change, now_iso, pj, today_iso
 from .textutil import (
+    BROAD_ANCHORS,
     authority_of,
     build_heuristic_facts,
     clean_text,
+    entity_subject_role,
     event_anchors,
     extract_tags,
     fingerprint,
@@ -763,6 +765,93 @@ def _merge_doc_into_event(
     )
 
 
+def _events_are_same(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """判断两条事件是否指向同一件事（保守口径，避免误合并）。"""
+    if a.get("fingerprint") and a.get("fingerprint") == b.get("fingerprint"):
+        return True
+    if not _date_close(a.get("occurred_at"), b.get("occurred_at"), 60):
+        return False
+    anchors_a = event_anchors(a.get("title") or "")
+    anchors_b = event_anchors(b.get("title") or "")
+    shared = (anchors_a & anchors_b) - BROAD_ANCHORS
+    score = similarity(a.get("title") or "", b.get("title") or "")
+    if shared and score >= 0.32:
+        return True
+    return score >= 0.72
+
+
+def _merge_event_into(
+    conn: sqlite3.Connection,
+    entity_id: int,
+    target: dict[str, Any],
+    source: dict[str, Any],
+) -> None:
+    keep_id, drop_id = int(target["id"]), int(source["id"])
+    if keep_id == drop_id:
+        return
+    for doc in conn.execute("SELECT * FROM documents WHERE event_id=?", (drop_id,)).fetchall():
+        duplicate = conn.execute(
+            "SELECT id FROM documents WHERE entity_id=? AND url=? AND title=? AND id<>?",
+            (entity_id, doc["url"], doc["title"], doc["id"]),
+        ).fetchone()
+        if duplicate:
+            conn.execute("DELETE FROM documents WHERE id=?", (doc["id"],))
+        else:
+            conn.execute("UPDATE documents SET event_id=? WHERE id=?", (keep_id, doc["id"]))
+    for row in conn.execute("SELECT tag_id FROM event_tags WHERE event_id=?", (drop_id,)).fetchall():
+        conn.execute(
+            "INSERT OR IGNORE INTO event_tags(event_id, tag_id) VALUES(?,?)",
+            (keep_id, row["tag_id"]),
+        )
+    conn.execute("DELETE FROM event_tags WHERE event_id=?", (drop_id,))
+    for table in ("level_basis", "level_change_log", "ai_tasks", "corrections"):
+        conn.execute(f"UPDATE {table} SET event_id=? WHERE event_id=?", (keep_id, drop_id))
+    conn.execute("DELETE FROM events WHERE id=?", (drop_id,))
+    count = conn.execute(
+        "SELECT COUNT(*) AS c FROM documents WHERE event_id=?", (keep_id,)
+    ).fetchone()["c"]
+    conn.execute(
+        "UPDATE events SET source_count=?, last_seen_at=?, updated_at=? WHERE id=?",
+        (count, now_iso(), now_iso(), keep_id),
+    )
+
+
+def _merge_same_events(conn: sqlite3.Connection, entity_id: int) -> int:
+    """AI 判定后合并同一实体的同事件，保留等级更高的一条。"""
+    rows = conn.execute("SELECT * FROM events WHERE entity_id=? ORDER BY id", (entity_id,)).fetchall()
+    events = [_event_dict(row) for row in rows]
+    if len(events) < 2:
+        return 0
+    events.sort(
+        key=lambda e: (
+            grading.level_index(e.get("level")),
+            int(e.get("level_score") or 0),
+            int(e.get("source_count") or 0),
+        ),
+        reverse=True,
+    )
+    kept: list[dict[str, Any]] = []
+    merged = 0
+    for event in events:
+        target = next((item for item in kept if _events_are_same(item, event)), None)
+        if not target:
+            kept.append(event)
+            continue
+        _merge_event_into(conn, entity_id, target, event)
+        refreshed = _event_dict(
+            conn.execute("SELECT * FROM events WHERE id=?", (target["id"],)).fetchone()
+        )
+        if refreshed:
+            kept[kept.index(target)] = refreshed
+        merged += 1
+    if merged:
+        conn.execute(
+            "UPDATE entities SET event_count=(SELECT COUNT(*) FROM events WHERE entity_id=?), updated_at=? WHERE id=?",
+            (entity_id, now_iso(), entity_id),
+        )
+    return merged
+
+
 def _event_documents(conn: sqlite3.Connection, event_id: int) -> list[dict[str, Any]]:
     rows = conn.execute(
         "SELECT * FROM documents WHERE event_id=? ORDER BY authority DESC, id ASC", (event_id,)
@@ -965,6 +1054,16 @@ def _apply_event_result(
     meta: dict[str, Any],
 ) -> dict[str, Any]:
     old = _event_dict(conn.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone())
+    # AI 若把关联人员/原告误判为本人，用文本主体识别做一次确定性校正。
+    if str(facts.get("subject_role") or "unknown") in {"unknown", "self", ""}:
+        docs_text = [
+            f"{doc.get('title') or ''} {doc.get('snippet') or ''} {doc.get('content') or ''}"
+            for doc in _event_documents(conn, event_id)
+        ]
+        text = " ".join([(old or {}).get("title") or "", (old or {}).get("summary") or "", *docs_text])
+        role, note = entity_subject_role(text, entity.get("name") or "", entity.get("aliases") or [])
+        if role in {"related", "plaintiff", "victim"}:
+            facts = {**facts, "subject_role": role, "subject_note": note}
     result = grading.evaluate_level(entity, facts)
     basis = result.get("levelBasis") or []
     main_a = None
@@ -1188,11 +1287,18 @@ async def collect_entity(
                     if not docs:
                         continue
                     facts = build_heuristic_facts(entity, docs)
-                    meta = {
-                        "status": "skipped",
-                        "error": "超出单次 AI 批量上限，使用规则兜底",
-                        "fallback": True,
-                    }
+                    if config.AI_MODE == "rule":
+                        meta = {
+                            "status": "rule",
+                            "error": "仅规则引擎模式，按规则兜底",
+                            "fallback": True,
+                        }
+                    else:
+                        meta = {
+                            "status": "rule_fallback",
+                            "error": "超出单次 AI 批量上限，使用规则兜底",
+                            "fallback": True,
+                        }
                 if not facts:
                     continue
                 task_id = log_ai_task(
@@ -1213,6 +1319,7 @@ async def collect_entity(
                 else:
                     stats["ai_fallback"] += 1
 
+            _merge_same_events(conn, entity_id)
             _consolidate_agent_tasks(conn, entity)
             recalc_entity(conn, entity_id)
             conn.execute(
@@ -2151,7 +2258,8 @@ def hot_scan_history(limit: int = 20) -> list[dict[str, Any]]:
 
 # 热搜榜展示顺序：微博固定首位，其余保持产品既定顺序。
 HOT_SOURCE_ORDER = [
-    "微博热搜", "百度热搜", "今日头条热榜", "B站热门", "知乎热榜", "抖音热榜",
+    "微博热搜", "微博文娱榜", "百度热搜", "今日头条热榜", "B站热门",
+    "知乎热榜", "抖音热榜",
 ]
 
 
@@ -3063,7 +3171,8 @@ def submit_ai_task(task_id: int, payload: str | dict[str, Any]) -> dict[str, Any
                 response_json=?, error='', latency_ms=0 WHERE id=?""",
                 (meta["provider"], meta["model"], j(payload), task_id),
             )
-            # 若该实体还有 pending 事件（超过单任务上限），自动生成下一批任务。
+            # AI 处理后合并同一事件，再为剩余 pending 事件生成下一批任务。
+            _merge_same_events(conn, entity_id)
             _consolidate_agent_tasks(conn, entity)
             recalc_entity(conn, entity_id)
         return get_entity_detail(entity_id)
@@ -3092,6 +3201,7 @@ def submit_ai_task(task_id: int, payload: str | dict[str, Any]) -> dict[str, Any
             response_json=?, error='', latency_ms=0 WHERE id=?""",
             (meta["provider"], meta["model"], j(raw), task_id),
         )
+        _merge_same_events(conn, entity_id)
         _consolidate_agent_tasks(conn, entity)
         recalc_entity(conn, entity_id)
     return get_entity_detail(entity_id)
@@ -3726,5 +3836,7 @@ async def reanalyze_event(event_id: int) -> dict[str, Any]:
             latency_ms=int(meta.get("latency_ms") or 0),
         )
         _apply_event_result(conn, entity, event_id, facts, meta)
+        _merge_same_events(conn, entity["id"])
+        _consolidate_agent_tasks(conn, entity)
         recalc_entity(conn, entity["id"])
     return get_entity_detail(entity["id"])
