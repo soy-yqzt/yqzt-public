@@ -492,8 +492,17 @@ def _entity_initiated_action(title: str, entity_name: str) -> bool:
     ))
 
 
-def _resolved_hot_alert_level(keyword_level: str | None, event_level: str | None, entity_level: str | None) -> str:
-    """已建档提示优先展示对应事件/实体的实际定级，未建档时沿用关键词预判。"""
+def _resolved_hot_alert_level(
+    keyword_level: str | None,
+    event_level: str | None,
+    entity_level: str | None,
+    *,
+    event_pending: bool = False,
+) -> str:
+    """已建档提示优先展示实际定级；队列待处理期间保留关键词预判，避免提前消失。"""
+    if event_pending:
+        # TRAE 队列尚未返回：事件等级只是规则预判，不能据此隐藏仍在榜的提示。
+        return keyword_level if keyword_level in config.LEVEL_ORDER else "yellow"
     if event_level in config.LEVEL_ORDER:
         return event_level
     if entity_level in config.LEVEL_ORDER:
@@ -2413,7 +2422,8 @@ def list_hot_alerts(
 ) -> list[dict[str, Any]]:
     """visible_only 仅返回仍在榜、非蓝色且未忽略的提示，供首页展示。"""
     sql = """SELECT a.*, en.name AS archived_entity_name, en.overall_level AS entity_level,
-        ev.title AS archived_event_title, ev.level AS event_level
+        ev.title AS archived_event_title, ev.level AS event_level,
+        ev.ai_status AS event_ai_status, ev.archived_at AS event_archived_at
         FROM hot_alerts a
         LEFT JOIN entities en ON en.id=a.entity_id
         LEFT JOIN events ev ON ev.id=a.event_id"""
@@ -2434,7 +2444,11 @@ def list_hot_alerts(
         item = dict(row)
         item["matched_terms"] = pj(item.get("matched_terms"), [])
         level = _resolved_hot_alert_level(
-            item.get("level"), item.get("event_level"), item.get("entity_level")
+            item.get("level"), item.get("event_level"), item.get("entity_level"),
+            event_pending=(
+                item.get("event_ai_status") == "pending_agent"
+                and not item.get("event_archived_at")
+            ),
         )
         items.append({
             "id": item["id"],

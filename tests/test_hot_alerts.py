@@ -74,6 +74,12 @@ class HotNegativeDetectionTest(unittest.TestCase):
         self.assertEqual(services._resolved_hot_alert_level("orange", "yellow", "yellow"), "yellow")
         self.assertEqual(services._resolved_hot_alert_level("orange", None, "yellow"), "yellow")
         self.assertEqual(services._resolved_hot_alert_level("orange", None, None), "orange")
+        # 队列待处理期间不采用规则预判等级，避免提示卡片提前消失。
+        self.assertEqual(
+            services._resolved_hot_alert_level("orange", "blue", "blue", event_pending=True),
+            "orange",
+        )
+        self.assertEqual(services._resolved_hot_alert_level("orange", "blue", "blue"), "blue")
 
     def test_batch_entry_supports_aliases(self):
         name, aliases = services._parse_batch_entry("张昊唯 | 本名,Zhang Haowei")
