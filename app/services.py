@@ -819,7 +819,10 @@ def _merge_event_into(
 
 def _merge_same_events(conn: sqlite3.Connection, entity_id: int) -> int:
     """AI 判定后合并同一实体的同事件，保留等级更高的一条。"""
-    rows = conn.execute("SELECT * FROM events WHERE entity_id=? ORDER BY id", (entity_id,)).fetchall()
+    rows = conn.execute(
+        "SELECT * FROM events WHERE entity_id=? AND archived_at IS NULL ORDER BY id",
+        (entity_id,),
+    ).fetchall()
     events = [_event_dict(row) for row in rows]
     if len(events) < 2:
         return 0
@@ -1074,6 +1077,9 @@ def _apply_event_result(
     ai_status = facts.get("ai_status") or ("ai" if meta.get("status") == "ok" else "rule_fallback")
     if meta.get("status") == "pending_agent":
         ai_status = "pending_agent"
+    if meta.get("status") == "rejudge" and old and old.get("ai_status"):
+        # 历史重判只更新规则结果，保留原有 AI/规则来源标记。
+        ai_status = old["ai_status"]
     now = now_iso()
     conn.execute(
         """UPDATE events SET

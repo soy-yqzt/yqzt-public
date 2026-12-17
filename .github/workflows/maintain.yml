@@ -1,0 +1,39 @@
+name: 数据维护
+
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: 执行命令
+        type: choice
+        options:
+          - audit
+          - rejudge
+        default: audit
+      apply:
+        description: 是否写入数据库（rejudge 时生效）
+        type: boolean
+        default: false
+
+jobs:
+  maintain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run maintenance
+        run: |
+          CMD="python -m scripts.maintain_data ${{ inputs.command }}"
+          if [ "${{ inputs.apply }}" = "true" ]; then
+            CMD="$CMD --apply"
+          fi
+          echo "$CMD"
+          $CMD

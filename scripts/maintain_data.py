@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 
 from app import config, grading, services  # noqa: E402
 from app.db import db  # noqa: E402
-from app.textutil import build_heuristic_facts  # noqa: E402
+from app.textutil import build_heuristic_facts, entity_subject_role  # noqa: E402
 
 
 def _backup() -> Path | None:
@@ -141,6 +141,102 @@ def cmd_grade_missing(args: argparse.Namespace) -> None:
     print(("已写入 " if args.apply else "试运行，未写入 ") + f"{len(results)} 条；实体 {len(entity_ids)} 个")
 
 
+def cmd_rejudge(args: argparse.Namespace) -> None:
+    """按当前规则重判历史事件（不重新调用 AI）。
+
+    - 规则兜底/待处理事件：用现有文档重建新规则事实；
+    - AI 事件：保留原有 facts，但套用新的主体归属与民事/刑事守卫；
+    - 已归档（人工判定）事件不动；
+    - 写入后合并同事件并重算实体等级。
+    """
+    if args.apply:
+        backup = _backup()
+        if backup:
+            print("备份：", backup)
+    stats: Counter[str] = Counter()
+    roles: Counter[str] = Counter()
+    changes: list[tuple[int, str, str, str, int, int]] = []
+    entity_ids: set[int] = set()
+    with db() as conn:
+        entities = {
+            int(row["id"]): services._entity_dict(row)
+            for row in conn.execute("SELECT * FROM entities").fetchall()
+        }
+        sql = "SELECT * FROM events WHERE archived_at IS NULL ORDER BY entity_id, id"
+        params: list[object] = []
+        if args.limit:
+            sql += " LIMIT ?"
+            params.append(int(args.limit))
+        rows = conn.execute(sql, params).fetchall()
+        for row in rows:
+            event = services._event_dict(row)
+            entity = entities.get(int(event["entity_id"]))
+            if not entity:
+                stats["无实体"] += 1
+                continue
+            docs = services._event_documents(conn, event["id"])
+            facts = event.get("facts") if isinstance(event.get("facts"), dict) else {}
+            if event.get("ai_status") != "ai" or not facts:
+                if not docs:
+                    stats["无文档"] += 1
+                    continue
+                facts = build_heuristic_facts(entity, docs)
+                stats["重建规则事实"] += 1
+            if not facts:
+                stats["无事实"] += 1
+                continue
+            text = " ".join([
+                event.get("title") or "",
+                event.get("summary") or "",
+                *[
+                    f"{doc.get('title') or ''} {doc.get('snippet') or ''}"
+                    for doc in docs
+                ],
+            ])
+            role, note = entity_subject_role(text, entity.get("name") or "", entity.get("aliases") or [])
+            roles[role] += 1
+            existing = str(facts.get("subject_role") or "unknown")
+            if role in {"related", "third_party", "plaintiff", "victim"} and existing not in {
+                "related", "third_party", "plaintiff", "victim",
+            }:
+                facts = {**facts, "subject_role": role, "subject_note": note}
+            elif role == "self" and existing == "unknown":
+                facts = {**facts, "subject_role": "self", "subject_note": note}
+            result = grading.evaluate_level(entity, facts)
+            changed = (
+                event.get("level") != result["level"]
+                or int(event.get("level_score") or 0) != result["levelScore"]
+                or bool(event.get("tainted")) != result["tainted"]
+            )
+            if changed:
+                stats["等级变化"] += 1
+                entity_ids.add(int(entity["id"]))
+                changes.append((
+                    int(event["id"]), entity.get("name") or "", event.get("title") or "",
+                    event.get("level") or "None", int(event.get("level_score") or 0),
+                    result["levelScore"],
+                ))
+            else:
+                stats["未变化"] += 1
+            if args.apply:
+                services._apply_event_result(
+                    conn, entity, int(event["id"]), facts, {"status": "rejudge"}
+                )
+        if args.apply:
+            for entity_id in sorted(entity_ids):
+                services._merge_same_events(conn, entity_id)
+                services.recalc_entity(conn, entity_id)
+
+    print("扫描事件：", len(rows))
+    print("统计：", dict(stats))
+    print("主体归属：", dict(roles))
+    for item in changes[:30]:
+        print(f"  #{item[0]} {item[1]} [{item[3]} {item[4]} -> {item[5]}] {item[2][:60]}")
+    if len(changes) > 30:
+        print(f"  ... 其余 {len(changes) - 30} 条")
+    print(("已写入并重算实体 " if args.apply else "试运行，未写入；涉及实体 ") + f"{len(entity_ids)} 个")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="舆情侦探数据维护")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -151,6 +247,11 @@ def main() -> None:
     grade = sub.add_parser("grade-missing", help="为 level 为空的事件补算规则事实")
     grade.add_argument("--apply", action="store_true", help="写入数据库（默认只试运行）")
     grade.set_defaults(func=cmd_grade_missing)
+
+    rejudge = sub.add_parser("rejudge", help="按当前规则重判历史事件（不重新调用 AI）")
+    rejudge.add_argument("--apply", action="store_true", help="写入数据库（默认只试运行）")
+    rejudge.add_argument("--limit", type=int, default=0, help="只处理前 N 条事件，便于分批验证")
+    rejudge.set_defaults(func=cmd_rejudge)
 
     args = parser.parse_args()
     args.func(args)
