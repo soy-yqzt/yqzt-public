@@ -159,9 +159,17 @@ def cmd_rejudge(args: argparse.Namespace) -> None:
     entity_ids: set[int] = set()
     scanned = 0
     with db() as conn:
-        all_entity_ids = [
-            int(row["id"]) for row in conn.execute("SELECT id FROM entities ORDER BY id").fetchall()
-        ]
+        if args.entity:
+            target = str(args.entity).strip()
+            rows = conn.execute(
+                "SELECT id FROM entities WHERE CAST(id AS TEXT)=? OR name=? ORDER BY id",
+                (target, target),
+            ).fetchall()
+            all_entity_ids = [int(row["id"]) for row in rows]
+        else:
+            all_entity_ids = [
+                int(row["id"]) for row in conn.execute("SELECT id FROM entities ORDER BY id").fetchall()
+            ]
     if args.limit:
         all_entity_ids = all_entity_ids[: int(args.limit)]
     # 按实体分批提交，避免单个长事务锁库，也避免超时后整体回滚。
@@ -171,8 +179,9 @@ def cmd_rejudge(args: argparse.Namespace) -> None:
             if not entity_row:
                 continue
             entity = services._entity_dict(entity_row)
+            archived_filter = "" if args.include_archived else " AND archived_at IS NULL"
             event_rows = conn.execute(
-                "SELECT * FROM events WHERE entity_id=? AND archived_at IS NULL ORDER BY id",
+                f"SELECT * FROM events WHERE entity_id=?{archived_filter} ORDER BY id",
                 (entity_id,),
             ).fetchall()
             for row in event_rows:
@@ -209,6 +218,14 @@ def cmd_rejudge(args: argparse.Namespace) -> None:
                 elif role == "self" and existing == "unknown":
                     facts = {**facts, "subject_role": "self", "subject_note": note}
                 result = grading.evaluate_level(entity, facts)
+                if event.get("archived_at"):
+                    # 已归档事件只纠正“主体归属错误”导致的降级，保留人工定级。
+                    if role not in {"related", "third_party", "plaintiff", "victim"}:
+                        stats["归档保留"] += 1
+                        continue
+                    if grading.level_index(result["level"]) >= grading.level_index(event.get("level") or "blue"):
+                        stats["归档保留"] += 1
+                        continue
                 changed = (
                     event.get("level") != result["level"]
                     or int(event.get("level_score") or 0) != result["levelScore"]
@@ -262,6 +279,11 @@ def main() -> None:
     rejudge = sub.add_parser("rejudge", help="按当前规则重判历史事件（不重新调用 AI）")
     rejudge.add_argument("--apply", action="store_true", help="写入数据库（默认只试运行）")
     rejudge.add_argument("--limit", type=int, default=0, help="只处理前 N 个实体，便于分批验证")
+    rejudge.add_argument("--entity", default="", help="只处理指定实体（ID 或名称）")
+    rejudge.add_argument(
+        "--include-archived", action="store_true",
+        help="同时纠正已归档事件中因关联人员/第三方/原告导致的误判",
+    )
     rejudge.set_defaults(func=cmd_rejudge)
 
     args = parser.parse_args()

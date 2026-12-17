@@ -14,6 +14,14 @@ on:
         description: 是否写入数据库（rejudge 时生效）
         type: boolean
         default: false
+      entity:
+        description: 只处理指定实体（ID 或名称，留空为全部）
+        type: string
+        default: ""
+      include_archived:
+        description: 是否纠正已归档事件中的主体归属误判
+        type: boolean
+        default: false
 
 jobs:
   maintain:
@@ -22,6 +30,7 @@ jobs:
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       TZ: Asia/Shanghai
+      TARGET_ENTITY: ${{ inputs.entity }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,6 +43,12 @@ jobs:
           CMD="python -m scripts.maintain_data ${{ inputs.command }}"
           if [ "${{ inputs.apply }}" = "true" ]; then
             CMD="$CMD --apply"
+          fi
+          if [ -n "$TARGET_ENTITY" ]; then
+            CMD="$CMD --entity \"$TARGET_ENTITY\""
+          fi
+          if [ "${{ inputs.include_archived }}" = "true" ]; then
+            CMD="$CMD --include-archived"
           fi
           echo "$CMD"
           $CMD
