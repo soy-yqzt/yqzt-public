@@ -40,15 +40,9 @@ jobs:
         run: pip install -r requirements.txt
       - name: Run maintenance
         run: |
-          CMD="python -m scripts.maintain_data ${{ inputs.command }}"
-          if [ "${{ inputs.apply }}" = "true" ]; then
-            CMD="$CMD --apply"
-          fi
-          if [ -n "$TARGET_ENTITY" ]; then
-            CMD="$CMD --entity \"$TARGET_ENTITY\""
-          fi
-          if [ "${{ inputs.include_archived }}" = "true" ]; then
-            CMD="$CMD --include-archived"
-          fi
-          echo "$CMD"
-          $CMD
+          ARGS=(python -m scripts.maintain_data "${{ inputs.command }}")
+          if [ "${{ inputs.apply }}" = "true" ]; then ARGS+=(--apply); fi
+          if [ -n "$TARGET_ENTITY" ]; then ARGS+=(--entity "$TARGET_ENTITY"); fi
+          if [ "${{ inputs.include_archived }}" = "true" ]; then ARGS+=(--include-archived); fi
+          printf '执行：%q ' "${ARGS[@]}"; echo
+          "${ARGS[@]}"
