@@ -24,7 +24,7 @@ except ImportError:  # pragma: no cover - 依赖缺失时退化为内置修复
 from . import config
 from .textutil import clean_text, parse_date
 
-AGENT_PROMPT_VERSION = "3.4.0"
+AGENT_PROMPT_VERSION = "3.4.1"
 # 单个 TRAE 任务最多合并的事件数：过多会导致输出被截断、event_id 遗漏。
 AGENT_BATCH_MAX_EVENTS = max(1, min(8, int(config.AI_MAX_EVENTS or 6)))
 
@@ -49,7 +49,7 @@ SYSTEM_PROMPT = """你是一名严谨的名人舆情定级事实抽取器，服�
     民事赔偿、侵权、肖像权/名誉权/著作权、合同、债务、经济纠纷、劳动争议、离婚、强制执行、失信等，即使出现“判决/法院/被判赔”，也不是刑事定罪，不得输出 R1，也不得写成“司法判决有罪”。
 11. 必须先判断负面事实的主体（subject_role）：
     - self：实体本人是违法、被处罚、被告或被点名主体；
-    - related：负面主体是实体的前女友/前男友、父母、子女、配偶、亲属、粉丝、工作室、经纪公司、关联公司等；
+    - related：负面主体是实体的前女友/前男友、父母、子女、配偶、亲属、粉丝、员工、经纪人等第三方；实体本人控制的工作室/公司实施的违法属于 self，父母等亲属控制的公司属于 related；
     - third_party：负面主体与实体无关，标题只是提及实体；
     - plaintiff：实体是起诉/维权/原告方；
     - victim：实体是被侵权、被冒用、被伤害的一方。

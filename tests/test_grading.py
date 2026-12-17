@@ -63,6 +63,15 @@ class SubjectRoleTest(unittest.TestCase):
         )
         self.assertEqual(role, "victim")
 
+    def test_own_studio_is_self_but_family_company_is_related(self) -> None:
+        self.assertEqual(
+            textutil.entity_subject_role("王鹤棣工作室偷税被罚", "王鹤棣")[0], "self"
+        )
+        self.assertEqual(
+            textutil.entity_subject_role("周震南父亲公司未履行行政处罚被强执", "周震南")[0],
+            "related",
+        )
+
     def test_multi_entity_title_shift(self) -> None:
         role, _ = textutil.entity_subject_role(
             "白敬亭偷税?吴磊恋情?丁程鑫合作 这段视频真正夸的是丁程鑫，其他人是剪辑拼接",
