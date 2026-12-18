@@ -24,7 +24,7 @@ except ImportError:  # pragma: no cover - 依赖缺失时退化为内置修复
 from . import config
 from .textutil import clean_text, parse_date
 
-AGENT_PROMPT_VERSION = "3.4.1"
+AGENT_PROMPT_VERSION = "3.4.2"
 # 单个 TRAE 任务最多合并的事件数：过多会导致输出被截断、event_id 遗漏。
 AGENT_BATCH_MAX_EVENTS = max(1, min(8, int(config.AI_MAX_EVENTS or 6)))
 
@@ -55,6 +55,8 @@ SYSTEM_PROMPT = """你是一名严谨的名人舆情定级事实抽取器，服�
     - victim：实体是被侵权、被冒用、被伤害的一方。
     只有 subject_role=self 时，才能输出 R1/R2、A1/A2 等对实体本人的处罚事实。关联人员或关联公司的处罚不得算作实体本人处罚；如需体现影响，只能输出 D.involved，并可用 C 维度描述传播热度。原告/被侵权方不得输出 R1/R2，可输出 B6/A7 或 cleared。
 12. 标题中出现多个实体名称时，必须逐句核对负面事实到底指向谁；标题只是提及、正文实际负面信息属于他人（例如“A偷税?B恋情...”实际在说C），不得输出该实体的负面事实，应输出 subject_role=third_party，facts 为空。答案不确定时输出 subject_role=unknown，不要猜测。
+13. 同一事件可能被多家媒体转载、跟进或换标题报道。应先判断材料是否在讲同一件事；同一事件只输出一组事实，不得因多篇同质报道重复计算或抬高等级。
+    权威度优先级：央媒/官方通报/司法机关 > 主流财经与新闻媒体 > 门户娱乐频道 > 自媒体/网友爆料。事实以高权威来源为准；自媒体标题只作线索，未经官方或主流媒体证实的内容标记 confidence 低于 0.6。
 
 输出格式硬性要求（违反将导致回填失败）：
 - 只输出一个 JSON 对象；第一个非空字符必须是 {，最后一个非空字符必须是 }。
@@ -322,9 +324,13 @@ def _materials(docs: list[dict[str, Any]]) -> str:
         title = clean_text(doc.get("title"))[:200]
         snippet = clean_text(doc.get("snippet") or doc.get("content"))[:500]
         source = clean_text(doc.get("source"))[:80]
+        authority = int(doc.get("authority") or 40)
         date = parse_date(doc.get("published_at")) or ""
         url = doc.get("url") or ""
-        lines.append(f"[b{index}] 标题：{title}\n来源：{source} 日期：{date} 链接：{url}\n摘要：{snippet}")
+        lines.append(
+            f"[b{index}] 标题：{title}\n来源：{source} 权威度：{authority} "
+            f"日期：{date} 链接：{url}\n摘要：{snippet}"
+        )
     return "\n\n".join(lines)
 
 

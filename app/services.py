@@ -26,6 +26,7 @@ from .textutil import (
     parse_date,
     similarity,
     source_from_url,
+    topic_signature,
 )
 
 EVENT_JSON_FIELDS = {
@@ -681,11 +682,13 @@ def _date_close(a: str | None, b: str | None, days: int = 400) -> bool:
 
 
 def _cluster_docs(docs: list[dict[str, Any]], existing: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """把文档聚合为事件：事件锚点 + 标题相似度 + 时间窗口。"""
-    from .textutil import BROAD_ANCHORS
+    """把文档聚合为事件：事件锚点 + 标题相似度 + 同天同主题 + 时间窗口。"""
+    from .textutil import BROAD_ANCHORS, topic_signature
 
     # 这些锚点指向性极强，同一实体在时间窗口内命中即视为同一事件。
     strong_merge = {"税务", "学术不端", "体育违规", "政治敏感", "品牌解约"}
+    # 这些主题区分度高，不能仅凭“同一天”合并（例如税务与私德是两件事）。
+    strict_topics = {"税务", "学术不端", "体育违规", "政治敏感", "品牌解约"}
 
     clusters: list[dict[str, Any]] = []
     for event in existing:
@@ -697,6 +700,7 @@ def _cluster_docs(docs: list[dict[str, Any]], existing: list[dict[str, Any]]) ->
             "existing": True,
             "fingerprint": event["fingerprint"],
             "anchors": event_anchors(event["title"]),
+            "topics": topic_signature(event["title"]),
             "dates": {event.get("occurred_at")} if event.get("occurred_at") else set(),
         })
 
@@ -705,23 +709,35 @@ def _cluster_docs(docs: list[dict[str, Any]], existing: list[dict[str, Any]]) ->
         # 避免相关推荐文本把无关标题并入同一事件。
         doc_anchors = event_anchors(doc.get("title") or "")
         doc_anchors |= event_anchors(doc.get("snippet") or "") & strong_merge
+        doc_topics = topic_signature(f"{doc.get('title') or ''} {doc.get('snippet') or ''}")
         doc_date = doc.get("published_at")
         best = None
         best_score = 0.0
         for cluster in clusters:
             score = max((similarity(doc["title"], title) for title in cluster["titles"]), default=0.0)
             shared = (doc_anchors & cluster["anchors"]) - BROAD_ANCHORS
+            shared_topics = doc_topics & cluster["topics"]
             date_ok = not cluster["dates"] or any(_date_close(doc_date, d, 180) for d in cluster["dates"])
             same_day = bool(doc_date) and any(_date_close(doc_date, d, 1) for d in cluster["dates"])
             if shared and date_ok and (shared & strong_merge or score >= 0.10):
                 score = max(score, 0.6)
             elif same_day and score >= 0.22:
                 score = max(score, 0.6)
+            elif same_day and shared_topics:
+                # 舆情爆发期：同一天、同一主题的多篇同质报道合并为一个事件；
+                # 税务/学术/体育/政治/解约等强区分主题仍要求双方同主题。
+                cluster_strict = cluster["topics"] & strict_topics
+                doc_strict = doc_topics & strict_topics
+                if (cluster_strict or doc_strict) and not (cluster_strict & doc_topics):
+                    pass
+                else:
+                    score = max(score, 0.6)
             if score > best_score:
                 best, best_score = cluster, score
         if best is not None and best_score >= 0.56:
             best["docs"].append(doc)
             best["anchors"] |= doc_anchors
+            best["topics"] |= doc_topics
             best["titles"].append(doc["title"])
             if doc_date:
                 best["dates"].add(doc_date)
@@ -734,6 +750,7 @@ def _cluster_docs(docs: list[dict[str, Any]], existing: list[dict[str, Any]]) ->
                 "existing": False,
                 "fingerprint": fingerprint(doc["title"]),
                 "anchors": doc_anchors,
+                "topics": doc_topics,
                 "dates": {doc_date} if doc_date else set(),
             })
     return [c for c in clusters if c["docs"]]
@@ -774,13 +791,55 @@ def _merge_doc_into_event(
     )
 
 
+def _refresh_event_primary(conn: sqlite3.Connection, event_id: int) -> None:
+    """将事件标题/摘要切换到权威度最高的来源，避免低权威转载成为代表。"""
+    docs = conn.execute(
+        """SELECT id, title, snippet, authority, published_at, is_primary
+        FROM documents WHERE event_id=? ORDER BY authority DESC, id ASC""",
+        (event_id,),
+    ).fetchall()
+    if not docs:
+        return
+    best = docs[0]
+    primary = next((doc for doc in docs if doc["is_primary"]), None)
+    best_authority = int(best["authority"] or 0)
+    if primary and best["id"] != primary["id"]:
+        if best_authority <= int(primary["authority"] or 0):
+            return
+    if primary and best["id"] == primary["id"]:
+        return
+    conn.execute("UPDATE documents SET is_primary=0 WHERE event_id=?", (event_id,))
+    conn.execute("UPDATE documents SET is_primary=1 WHERE id=?", (best["id"],))
+    conn.execute(
+        """UPDATE events SET title=?, summary=COALESCE(NULLIF(?,''), summary),
+        occurred_at=COALESCE(?, occurred_at), updated_at=? WHERE id=?""",
+        (
+            clean_text(best["title"])[:300],
+            clean_text(best["snippet"])[:1000],
+            parse_date(best["published_at"]),
+            now_iso(),
+            event_id,
+        ),
+    )
+
+
 def _events_are_same(a: dict[str, Any], b: dict[str, Any]) -> bool:
     """判断两条事件是否指向同一件事（保守口径，避免误合并）。"""
     if a.get("fingerprint") and a.get("fingerprint") == b.get("fingerprint"):
         # 同名事件仍要求时间接近，避免把不同年份的同类事件合并。
         return _date_close(a.get("occurred_at"), b.get("occurred_at"), 120)
+    same_day = _date_close(a.get("occurred_at"), b.get("occurred_at"), 1)
     if not _date_close(a.get("occurred_at"), b.get("occurred_at"), 60):
         return False
+    if same_day:
+        topics_a = topic_signature(a.get("title") or "")
+        topics_b = topic_signature(b.get("title") or "")
+        shared_topics = topics_a & topics_b
+        strict = {"税务", "学术不端", "体育违规", "政治敏感", "品牌解约"}
+        if shared_topics and (
+            not ((topics_a | topics_b) & strict) or (shared_topics & strict)
+        ):
+            return True
     anchors_a = event_anchors(a.get("title") or "")
     anchors_b = event_anchors(b.get("title") or "")
     shared = (anchors_a & anchors_b) - BROAD_ANCHORS
@@ -817,6 +876,7 @@ def _merge_event_into(
     for table in ("level_basis", "level_change_log", "ai_tasks", "corrections"):
         conn.execute(f"UPDATE {table} SET event_id=? WHERE event_id=?", (keep_id, drop_id))
     conn.execute("DELETE FROM events WHERE id=?", (drop_id,))
+    _refresh_event_primary(conn, keep_id)
     count = conn.execute(
         "SELECT COUNT(*) AS c FROM documents WHERE event_id=?", (keep_id,)
     ).fetchone()["c"]
@@ -1255,6 +1315,7 @@ async def collect_entity(
                     stats["new_events"] += 1
                 for doc in docs_for_cluster:
                     _merge_doc_into_event(conn, entity_id, event_id, doc)
+                _refresh_event_primary(conn, event_id)
                 count = conn.execute(
                     "SELECT COUNT(*) AS c FROM documents WHERE event_id=?", (event_id,)
                 ).fetchone()["c"]

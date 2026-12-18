@@ -183,6 +183,87 @@ class ConsolidateTests(unittest.TestCase):
         self.assertEqual(meta["event_ids"], list(range(1, ai.AGENT_BATCH_MAX_EVENTS + 1)))
         self.assertEqual(meta["promptVersion"], ai.AGENT_PROMPT_VERSION)
 
+    def test_same_day_same_topic_clusters_into_one_event(self):
+        titles = [
+            "20岁男星荣梓杉聚众淫乱被狗仔拍到视频并曝光,女友已报警 中华网",
+            "荣梓杉的通报已出!不是聚众淫乱，可罪名比你想得还要严重 新浪财经",
+            "20岁演员荣梓杉被警方通报被刑拘不到3小时，过往黑料被扒 网易订阅",
+            "荣梓杉房塌,脚踏4条船还暴力打人,评论区已沦陷 网易订阅",
+            "越扒越长大荣梓杉丑闻添猛料，如果女方不服从就 网易订阅",
+        ]
+        docs = [
+            {
+                "title": title,
+                "snippet": "",
+                "url": f"https://example.com/{index}",
+                "source": "网易",
+                "published_at": "2026-12-25",
+            }
+            for index, title in enumerate(titles)
+        ]
+        clusters = services._cluster_docs(docs, [])
+        self.assertEqual(len(clusters), 1)
+        self.assertEqual(len(clusters[0]["docs"]), len(titles))
+
+    def test_same_day_different_topic_kept_separate(self):
+        docs = [
+            {
+                "title": "荣梓杉偷税被税务部门罚款",
+                "snippet": "",
+                "url": "https://example.com/tax",
+                "source": "网易",
+                "published_at": "2026-12-25",
+            },
+            {
+                "title": "荣梓杉聚众淫乱被警方通报",
+                "snippet": "",
+                "url": "https://example.com/moral",
+                "source": "网易",
+                "published_at": "2026-12-25",
+            },
+        ]
+        clusters = services._cluster_docs(docs, [])
+        self.assertEqual(len(clusters), 2)
+        # 顺序反过来、私德来源权威度更高时，也不能吞并税务事件。
+        docs[0]["authority"] = 95
+        docs[1]["authority"] = 40
+        clusters = services._cluster_docs(docs, [])
+        self.assertEqual(len(clusters), 2)
+
+    def test_primary_source_prefers_higher_authority(self):
+        entity_id = self._seed(0)
+        with db() as conn:
+            now = now_iso()
+            event_id = conn.execute(
+                """INSERT INTO events
+                (entity_id, fingerprint, title, occurred_at, first_seen_at,
+                 last_seen_at, created_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?)""",
+                (entity_id, "primary-fp", "门户转载标题", "2026-12-25", now, now, now, now),
+            ).lastrowid
+            conn.execute(
+                """INSERT INTO documents
+                (event_id, entity_id, title, url, source, authority, published_at, fetched_at)
+                VALUES (?,?,?,?,?,?,?,?)""",
+                (event_id, entity_id, "门户转载标题", "https://example.com/low", "网易", 40,
+                 "2026-12-25", now),
+            )
+            conn.execute(
+                """INSERT INTO documents
+                (event_id, entity_id, title, url, source, authority, published_at, fetched_at)
+                VALUES (?,?,?,?,?,?,?,?)""",
+                (event_id, entity_id, "央媒权威标题", "https://example.com/high", "央视网", 95,
+                 "2026-12-25", now),
+            )
+            services._refresh_event_primary(conn, event_id)
+            event = conn.execute("SELECT title FROM events WHERE id=?", (event_id,)).fetchone()
+            primaries = conn.execute(
+                "SELECT title FROM documents WHERE event_id=? AND is_primary=1", (event_id,)
+            ).fetchall()
+        self.assertEqual(event["title"], "央媒权威标题")
+        self.assertEqual(len(primaries), 1)
+        self.assertEqual(primaries[0]["title"], "央媒权威标题")
+
     def test_same_events_merge_after_ai(self):
         entity_id = self._seed(0)
         with db() as conn:
