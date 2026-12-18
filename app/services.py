@@ -719,11 +719,14 @@ def _cluster_docs(docs: list[dict[str, Any]], existing: list[dict[str, Any]]) ->
             shared_topics = doc_topics & cluster["topics"]
             date_ok = not cluster["dates"] or any(_date_close(doc_date, d, 180) for d in cluster["dates"])
             same_day = bool(doc_date) and any(_date_close(doc_date, d, 1) for d in cluster["dates"])
+            same_date = bool(doc_date) and any(
+                parse_date(doc_date) == parse_date(d) for d in cluster["dates"]
+            )
             if shared and date_ok and (shared & strong_merge or score >= 0.10):
                 score = max(score, 0.6)
             elif same_day and score >= 0.22:
                 score = max(score, 0.6)
-            elif same_day and shared_topics:
+            elif same_date and shared_topics:
                 # 舆情爆发期：同一天、同一主题的多篇同质报道合并为一个事件；
                 # 税务/学术/体育/政治/解约等强区分主题仍要求双方同主题。
                 cluster_strict = cluster["topics"] & strict_topics
@@ -845,10 +848,11 @@ def _events_are_same(
     if a.get("fingerprint") and a.get("fingerprint") == b.get("fingerprint"):
         # 同名事件仍要求时间接近，避免把不同年份的同类事件合并。
         return _date_close(a.get("occurred_at"), b.get("occurred_at"), 120)
-    same_day = _date_close(a.get("occurred_at"), b.get("occurred_at"), 1)
+    date_a, date_b = parse_date(a.get("occurred_at")), parse_date(b.get("occurred_at"))
+    same_date = bool(date_a and date_b and date_a == date_b)
     if not _date_close(a.get("occurred_at"), b.get("occurred_at"), 60):
         return False
-    if same_day:
+    if same_date:
         topics_a = topics_a if topics_a is not None else topic_signature(a.get("title") or "")
         topics_b = topics_b if topics_b is not None else topic_signature(b.get("title") or "")
         if _same_day_topics_compatible(topics_a, topics_b):
