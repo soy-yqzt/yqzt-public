@@ -906,7 +906,7 @@ def _merge_event_into(
 def _merge_same_events(conn: sqlite3.Connection, entity_id: int) -> int:
     """AI 判定后合并同一实体的同事件，保留等级更高的一条。"""
     rows = conn.execute(
-        "SELECT * FROM events WHERE entity_id=? AND archived_at IS NULL ORDER BY id",
+        "SELECT * FROM events WHERE entity_id=? AND COALESCE(archived_at,'')='' ORDER BY id",
         (entity_id,),
     ).fetchall()
     events = [_event_dict(row) for row in rows]

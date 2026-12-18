@@ -179,7 +179,7 @@ def cmd_rejudge(args: argparse.Namespace) -> None:
             if not entity_row:
                 continue
             entity = services._entity_dict(entity_row)
-            archived_filter = "" if args.include_archived else " AND archived_at IS NULL"
+            archived_filter = "" if args.include_archived else " AND COALESCE(archived_at,'')=''"
             event_rows = conn.execute(
                 f"SELECT * FROM events WHERE entity_id=?{archived_filter} ORDER BY id",
                 (entity_id,),
