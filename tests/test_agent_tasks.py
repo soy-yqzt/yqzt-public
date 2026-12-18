@@ -230,6 +230,62 @@ class ConsolidateTests(unittest.TestCase):
         clusters = services._cluster_docs(docs, [])
         self.assertEqual(len(clusters), 2)
 
+    def test_incidental_strict_topic_in_body_does_not_block_same_day_merge(self):
+        """评论稿正文顺带提到“阴阳合同”，不应被当成税务事件而拒绝与刑拘报道合并。"""
+        entity_id = self._seed(0)
+        with db() as conn:
+            now = now_iso()
+            spec = [
+                (
+                    "男星荣梓杉涉强奸案,被警方刑事拘留 澎湃新闻",
+                    "澎湃新闻", 95, "一女子报警称被强奸，警方已将嫌疑人刑事拘留。",
+                ),
+                (
+                    "观察|喂,荣梓杉们!学艺先学德,做戏先做人|刑事拘留|刑拘 新浪新闻",
+                    "新浪", 60, "某人的代孕、弃养与阴阳合同，把艺人二字踩进泥里。",
+                ),
+            ]
+            for index, (title, source, authority, snippet) in enumerate(spec):
+                event_id = conn.execute(
+                    """INSERT INTO events
+                    (entity_id, fingerprint, title, occurred_at, first_seen_at,
+                     last_seen_at, created_at, updated_at)
+                    VALUES (?,?,?,?,?,?,?,?)""",
+                    (entity_id, f"body-strict-{index}", title, "2026-12-18",
+                     now, now, now, now),
+                ).lastrowid
+                conn.execute(
+                    """INSERT INTO documents
+                    (event_id, entity_id, title, url, source, authority,
+                     published_at, fetched_at, snippet)
+                    VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (event_id, entity_id, title, f"https://example.com/body/{index}",
+                     source, authority, "2026-12-18", now, snippet),
+                )
+            merged = services._merge_same_events(conn, entity_id)
+            rows = conn.execute(
+                "SELECT title, source_count FROM events WHERE entity_id=?", (entity_id,)
+            ).fetchall()
+        self.assertEqual(merged, 1)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["source_count"], 2)
+        self.assertEqual(rows[0]["title"], spec[0][0])
+
+    def test_title_level_tax_topic_still_blocks_same_day_merge(self):
+        tax = (
+            "荣梓杉偷税被税务部门罚款",
+            services._topic_sets("荣梓杉偷税被税务部门罚款", "补缴税款"),
+        )
+        moral = (
+            "荣梓杉聚众淫乱被警方通报",
+            services._topic_sets("荣梓杉聚众淫乱被警方通报", "警方通报"),
+        )
+        self.assertFalse(services._events_are_same(
+            {"title": tax[0], "occurred_at": "2026-12-18", "fingerprint": "tax"},
+            {"title": moral[0], "occurred_at": "2026-12-18", "fingerprint": "moral"},
+            tax[1], moral[1],
+        ))
+
     def test_merge_same_day_burst_events_and_keep_authoritative_title(self):
         entity_id = self._seed(0)
         titles = [

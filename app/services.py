@@ -671,6 +671,17 @@ def _doc_priority(doc: dict[str, Any]) -> tuple[int, str]:
     return (int(doc.get("authority") or 40), doc.get("published_at") or "")
 
 
+# 区分度高的主题：同日事件必须共享这些主题才可合并（例如税务与私德是两件事）。
+# 只认标题中的严格主题，避免正文顺带提及（如“某人的阴阳合同”）阻断同日合并。
+_STRICT_TOPICS = {"税务", "学术不端", "体育", "政治敏感", "品牌解约"}
+
+
+def _topic_sets(title_text: str, body_text: str = "") -> set[str]:
+    headline = topic_signature(title_text)
+    full = topic_signature(f"{title_text} {body_text}")
+    return (full - _STRICT_TOPICS) | (headline & _STRICT_TOPICS)
+
+
 def _date_close(a: str | None, b: str | None, days: int = 400) -> bool:
     da, db_date = parse_date(a), parse_date(b)
     if not da or not db_date:
@@ -683,12 +694,12 @@ def _date_close(a: str | None, b: str | None, days: int = 400) -> bool:
 
 def _cluster_docs(docs: list[dict[str, Any]], existing: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """把文档聚合为事件：事件锚点 + 标题相似度 + 同天同主题 + 时间窗口。"""
-    from .textutil import BROAD_ANCHORS, topic_signature
+    from .textutil import BROAD_ANCHORS
 
     # 这些锚点指向性极强，同一实体在时间窗口内命中即视为同一事件。
-    strong_merge = {"税务", "学术不端", "体育违规", "政治敏感", "品牌解约"}
+    strong_merge = {"税务", "学术不端", "体育", "政治敏感", "品牌解约"}
     # 这些主题区分度高，不能仅凭“同一天”合并（例如税务与私德是两件事）。
-    strict_topics = {"税务", "学术不端", "体育违规", "政治敏感", "品牌解约"}
+    strict_topics = _STRICT_TOPICS
 
     clusters: list[dict[str, Any]] = []
     for event in existing:
@@ -700,7 +711,7 @@ def _cluster_docs(docs: list[dict[str, Any]], existing: list[dict[str, Any]]) ->
             "existing": True,
             "fingerprint": event["fingerprint"],
             "anchors": event_anchors(event["title"]),
-            "topics": topic_signature(event["title"]),
+            "topics": _topic_sets(event["title"]),
             "dates": {event.get("occurred_at")} if event.get("occurred_at") else set(),
         })
 
@@ -709,7 +720,7 @@ def _cluster_docs(docs: list[dict[str, Any]], existing: list[dict[str, Any]]) ->
         # 避免相关推荐文本把无关标题并入同一事件。
         doc_anchors = event_anchors(doc.get("title") or "")
         doc_anchors |= event_anchors(doc.get("snippet") or "") & strong_merge
-        doc_topics = topic_signature(f"{doc.get('title') or ''} {doc.get('snippet') or ''}")
+        doc_topics = _topic_sets(doc.get("title") or "", doc.get("snippet") or "")
         doc_date = doc.get("published_at")
         best = None
         best_score = 0.0
@@ -826,9 +837,6 @@ def _refresh_event_primary(conn: sqlite3.Connection, event_id: int) -> None:
     )
 
 
-_STRICT_TOPICS = {"税务", "学术不端", "体育违规", "政治敏感", "品牌解约"}
-
-
 def _same_day_topics_compatible(topics_a: set[str], topics_b: set[str]) -> bool:
     shared = topics_a & topics_b
     if not shared:
@@ -924,10 +932,18 @@ def _merge_same_events(conn: sqlite3.Connection, entity_id: int) -> int:
     merged = 0
     for event in events:
         docs = _event_documents(conn, event["id"])
-        topics = topic_signature(" ".join([
+        title_text = " ".join([
             event.get("title") or "",
-            *[f"{doc.get('title') or ''} {doc.get('snippet') or ''}" for doc in docs],
-        ]))
+            *[doc.get("title") or "" for doc in docs],
+        ])
+        body_text = " ".join([
+            event.get("title") or "",
+            *[
+                f"{doc.get('title') or ''} {doc.get('snippet') or ''}"
+                for doc in docs
+            ],
+        ])
+        topics = _topic_sets(title_text, body_text)
         target_item = next(
             (
                 item for item in kept
