@@ -823,7 +823,24 @@ def _refresh_event_primary(conn: sqlite3.Connection, event_id: int) -> None:
     )
 
 
-def _events_are_same(a: dict[str, Any], b: dict[str, Any]) -> bool:
+_STRICT_TOPICS = {"税务", "学术不端", "体育违规", "政治敏感", "品牌解约"}
+
+
+def _same_day_topics_compatible(topics_a: set[str], topics_b: set[str]) -> bool:
+    shared = topics_a & topics_b
+    if not shared:
+        return False
+    if (topics_a | topics_b) & _STRICT_TOPICS and not (shared & _STRICT_TOPICS):
+        return False
+    return True
+
+
+def _events_are_same(
+    a: dict[str, Any],
+    b: dict[str, Any],
+    topics_a: set[str] | None = None,
+    topics_b: set[str] | None = None,
+) -> bool:
     """判断两条事件是否指向同一件事（保守口径，避免误合并）。"""
     if a.get("fingerprint") and a.get("fingerprint") == b.get("fingerprint"):
         # 同名事件仍要求时间接近，避免把不同年份的同类事件合并。
@@ -832,13 +849,9 @@ def _events_are_same(a: dict[str, Any], b: dict[str, Any]) -> bool:
     if not _date_close(a.get("occurred_at"), b.get("occurred_at"), 60):
         return False
     if same_day:
-        topics_a = topic_signature(a.get("title") or "")
-        topics_b = topic_signature(b.get("title") or "")
-        shared_topics = topics_a & topics_b
-        strict = {"税务", "学术不端", "体育违规", "政治敏感", "品牌解约"}
-        if shared_topics and (
-            not ((topics_a | topics_b) & strict) or (shared_topics & strict)
-        ):
+        topics_a = topics_a if topics_a is not None else topic_signature(a.get("title") or "")
+        topics_b = topics_b if topics_b is not None else topic_signature(b.get("title") or "")
+        if _same_day_topics_compatible(topics_a, topics_b):
             return True
     anchors_a = event_anchors(a.get("title") or "")
     anchors_b = event_anchors(b.get("title") or "")
@@ -906,16 +919,29 @@ def _merge_same_events(conn: sqlite3.Connection, entity_id: int) -> int:
     kept: list[dict[str, Any]] = []
     merged = 0
     for event in events:
-        target = next((item for item in kept if _events_are_same(item, event)), None)
-        if not target:
-            kept.append(event)
+        docs = _event_documents(conn, event["id"])
+        topics = topic_signature(" ".join([
+            event.get("title") or "",
+            *[f"{doc.get('title') or ''} {doc.get('snippet') or ''}" for doc in docs],
+        ]))
+        target_item = next(
+            (
+                item for item in kept
+                if _events_are_same(item["event"], event, item["topics"], topics)
+            ),
+            None,
+        )
+        if not target_item:
+            kept.append({"event": event, "topics": topics})
             continue
+        target = target_item["event"]
         _merge_event_into(conn, entity_id, target, event)
         refreshed = _event_dict(
             conn.execute("SELECT * FROM events WHERE id=?", (target["id"],)).fetchone()
         )
         if refreshed:
-            kept[kept.index(target)] = refreshed
+            target_item["event"] = refreshed
+        target_item["topics"] |= topics
         merged += 1
     if merged:
         conn.execute(

@@ -230,6 +230,47 @@ class ConsolidateTests(unittest.TestCase):
         clusters = services._cluster_docs(docs, [])
         self.assertEqual(len(clusters), 2)
 
+    def test_merge_same_day_burst_events_and_keep_authoritative_title(self):
+        entity_id = self._seed(0)
+        titles = [
+            "20岁男星荣梓杉聚众淫乱被狗仔拍到视频并曝光,女友已报警 中华网",
+            "荣梓杉的通报已出!不是聚众淫乱，可罪名比你想得还要严重 新浪财经",
+            "荣梓杉被警方通报被刑拘,过往黑料被扒 网易订阅",
+            "荣梓杉房塌,脚踏4条船还暴力打人 网易订阅",
+            "荣梓杉丑闻添猛料,女方被威胁 网易订阅",
+        ]
+        authorities = [60, 80, 70, 40, 40]
+        with db() as conn:
+            now = now_iso()
+            for index, title in enumerate(titles):
+                event_id = conn.execute(
+                    """INSERT INTO events
+                    (entity_id, fingerprint, title, occurred_at, first_seen_at,
+                     last_seen_at, created_at, updated_at)
+                    VALUES (?,?,?,?,?,?,?,?)""",
+                    (entity_id, f"burst-{index}", title, "2026-12-18", now, now, now, now),
+                ).lastrowid
+                conn.execute(
+                    """INSERT INTO documents
+                    (event_id, entity_id, title, url, source, authority, published_at, fetched_at)
+                    VALUES (?,?,?,?,?,?,?,?)""",
+                    (event_id, entity_id, title, f"https://example.com/burst/{index}",
+                     "央视网" if index == 1 else "网易", authorities[index], "2026-12-18", now),
+                )
+            merged = services._merge_same_events(conn, entity_id)
+            rows = conn.execute(
+                "SELECT id, title, source_count FROM events WHERE entity_id=?", (entity_id,)
+            ).fetchall()
+            primaries = conn.execute(
+                """SELECT d.title FROM documents d JOIN events e ON e.id=d.event_id
+                WHERE e.entity_id=? AND d.is_primary=1""", (entity_id,),
+            ).fetchall()
+        self.assertEqual(merged, 4)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["source_count"], 5)
+        self.assertEqual(len(primaries), 1)
+        self.assertEqual(primaries[0]["title"], titles[1])
+
     def test_primary_source_prefers_higher_authority(self):
         entity_id = self._seed(0)
         with db() as conn:
