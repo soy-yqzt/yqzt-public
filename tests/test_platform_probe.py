@@ -95,5 +95,62 @@ class PlatformProbeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["samples"], ["梅西进球集锦"])
 
 
+class _FakeBaiduResponse:
+    def __init__(self, text: str = "", url: str = "https://m.baidu.com/s?word=x", headers=None):
+        self.status_code = 200
+        self.text = text
+        self.url = url
+        self.headers = headers or {}
+
+
+_BAIDU_HTML = """
+<html><body>
+<div class="result c-container">
+  <h3><a href="https://www.baidu.com/link?url=abc" data-log='{"mu":"https://www.thepaper.cn/newsDetail_1"}'>澎湃新闻：某艺人被警方通报</a></h3>
+  <div class="c-abstract">警方通报：某艺人涉嫌违法被拘留。</div>
+</div>
+<div class="result c-container">
+  <h3><a href="https://news.qq.com/rain/a/2026">腾讯新闻：事件追踪</a></h3>
+  <div class="c-abstract">事件后续进展。</div>
+</div>
+<div class="result c-container">
+  <h3><a href="https://www.baidu.com/link?url=xyz">新浪：跟进报道</a></h3>
+  <div class="c-abstract">媒体跟进。</div>
+</div>
+</body></html>
+"""
+
+
+class _FakeBaiduClient:
+    async def get(self, url, **kwargs):
+        if "baidu.com/link" in url:
+            return _FakeBaiduResponse(url=url, headers={"location": "https://news.sina.com.cn/a/1"})
+        return _FakeBaiduResponse(text=_BAIDU_HTML)
+
+
+class _FakeVerifyClient:
+    async def get(self, url, **kwargs):
+        return _FakeBaiduResponse(
+            text="<html><title>安全验证码</title>百度安全验证</html>",
+            url="https://wappass.baidu.com/static/captcha",
+        )
+
+
+class BaiduSearchTest(unittest.IsolatedAsyncioTestCase):
+    async def test_parses_results_and_resolves_redirect(self):
+        docs = await scrapers.baidu_search(_FakeBaiduClient(), "某艺人", limit=5)
+        self.assertEqual(len(docs), 3)
+        self.assertEqual(docs[0]["title"], "澎湃新闻：某艺人被警方通报")
+        self.assertEqual(docs[0]["url"], "https://www.thepaper.cn/newsDetail_1")
+        self.assertEqual(docs[0]["source"], "澎湃新闻")
+        self.assertIn("警方通报", docs[0]["snippet"])
+        # 百度跳转链接通过 302 还原为真实媒体地址。
+        self.assertEqual(docs[2]["url"], "https://news.sina.com.cn/a/1")
+
+    async def test_verification_page_raises_source_error(self):
+        with self.assertRaises(scrapers.SourceError):
+            await scrapers.baidu_search(_FakeVerifyClient(), "某艺人")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -31,7 +31,7 @@ async def lifespan(app: FastAPI):
         await services.stop_hot_scheduler()
 
 
-app = FastAPI(title="舆情侦探", version="3.2.4", lifespan=lifespan)
+app = FastAPI(title="舆情侦探", version="3.2.5", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(config.STATIC_DIR)), name="static")
 
 
@@ -194,7 +194,7 @@ async def health():
     return {
         "ok": True,
         "service": "舆情侦探",
-        "version": "3.2.4",
+        "version": "3.2.5",
         "ruleVersion": grading.RULE_VERSION,
         "ai": ai.status(),
         "sources": [

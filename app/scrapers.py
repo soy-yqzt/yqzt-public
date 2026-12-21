@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
 import json
 import re
 import uuid
@@ -735,6 +736,112 @@ async def bing_search(client: httpx.AsyncClient, keyword: str, limit: int = 10) 
     return results
 
 
+def _baidu_data_url(node) -> str:
+    """从百度结果的 data-log / data-url 中提取真实目标地址。"""
+    if node is None:
+        return ""
+    for attr in ("data-log", "data-url", "data-mdurl"):
+        value = node.get(attr)
+        if not value:
+            continue
+        match = re.search(r'"mu"\s*:\s*"([^"]+)"', str(value))
+        candidate = match.group(1) if match else str(value)
+        candidate = html.unescape(candidate).replace("\\/", "/")
+        if candidate.startswith("http"):
+            return candidate
+    return ""
+
+
+async def _baidu_real_url(client: httpx.AsyncClient, href: str) -> str:
+    """百度跳转链接无法直接解码，跟随一次 302 还原真实媒体地址。"""
+    if "baidu.com/link" not in href and "/link?" not in href:
+        return href
+    try:
+        response = await client.get(
+            href, headers={"Referer": "https://m.baidu.com/"}, follow_redirects=False
+        )
+        location = response.headers.get("location") or ""
+    except Exception:  # noqa: BLE001 - 单条跳转解析失败时丢弃该结果
+        return ""
+    location = html.unescape(str(location))
+    return location if location.startswith("http") else ""
+
+
+async def baidu_search(client: httpx.AsyncClient, keyword: str, limit: int = 10) -> list[dict[str, Any]]:
+    """百度网页搜索，优先移动端（桌面端更容易触发安全验证）。
+
+    百度对数据中心出口风控较严：命中安全验证时明确报错，由上层降级到其他引擎。
+    跳转链接会尽量还原成真实媒体地址，避免被来源屏蔽规则误过滤。
+    """
+    last_error: Exception | None = None
+    for url, params, referer in (
+        ("https://m.baidu.com/s", {"word": keyword}, "https://m.baidu.com/"),
+        (config.SOURCES["baidu"]["url"], {"wd": keyword}, "https://www.baidu.com/"),
+    ):
+        try:
+            response = await _get(client, url, params=params, headers={"Referer": referer})
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            continue
+        text = response.text or ""
+        if "wappass.baidu.com" in str(response.url) or ("安全验证" in text and len(text) < 20000):
+            last_error = SourceError("百度触发安全验证")
+            continue
+        soup = BeautifulSoup(text, "lxml")
+        results: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for heading in soup.select("h3"):
+            title = clean_text(heading.get_text("", strip=True))
+            link = heading.find("a")
+            href = (
+                _baidu_data_url(link)
+                or _baidu_data_url(heading)
+                or _baidu_data_url(heading.parent)
+                or (link.get("href") if link else "")
+                or ""
+            )
+            if not title or not href or href.startswith("javascript"):
+                continue
+            if href.startswith("/"):
+                href = urljoin("https://m.baidu.com", href)
+            href = await _baidu_real_url(client, href)
+            if not href or href in seen or title in seen:
+                continue
+            seen.add(href)
+            seen.add(title)
+            container = heading.find_parent(["div", "li"]) or heading.parent
+            snippet = ""
+            if container is not None:
+                abstract = container.select_one(".c-abstract, .c-span-last, .content-right")
+                snippet = (
+                    clean_text(abstract.get_text(" ", strip=True))
+                    if abstract is not None
+                    else clean_text(container.get_text(" ", strip=True)).replace(title, "", 1)
+                )
+            source = source_from_url(href, "百度搜索")
+            for media in [
+                "央视网", "人民网", "新华网", "中国新闻网", "中新网", "澎湃新闻",
+                "新京报", "腾讯新闻", "网易", "新浪", "搜狐", "微博", "海报新闻", "海峡网",
+            ]:
+                if media in title:
+                    source = media
+                    break
+            results.append(_doc(
+                title=title,
+                url=href,
+                source=source,
+                snippet=snippet[:600],
+                published_at=parse_date(snippet),
+                source_type="web",
+            ))
+            if len(results) >= limit:
+                break
+        if results:
+            return results
+        last_error = SourceError("百度搜索未解析到结果")
+    raise last_error or SourceError("百度搜索失败")
+
+
 async def search_web(
     keyword: str,
     limit_per_query: int = 8,
@@ -745,7 +852,7 @@ async def search_web(
 
     overseas=True 时追加境外司法/市场影响的检索式（只走必应）。
     """
-    engine_funcs = {"so": so_search, "sogou": sogou_search, "bing": bing_search, "bilibili": bilibili_search}
+    engine_funcs = {"so": so_search, "sogou": sogou_search, "bing": bing_search, "baidu": baidu_search, "bilibili": bilibili_search}
     groups = list(config.NEGATIVE_QUERY_GROUPS)
     if overseas:
         groups.extend(config.OVERSEAS_QUERY_GROUPS)

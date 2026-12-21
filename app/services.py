@@ -1304,6 +1304,18 @@ async def collect_entity(
         except Exception as exc:  # noqa: BLE001
             errors.append({"engine": "bilibili_search", "error": str(exc)})
 
+        # 百度网页搜索补充：只跑一条泛负面检索式，降低触发安全验证的概率；
+        # 结果仍会在下方按实体名与负面相关性过滤。
+        if config.BAIDU_SEARCH_ENABLED:
+            try:
+                async with scrapers._client() as client:
+                    baidu_docs = await scrapers.baidu_search(
+                        client, f"{name} 塌房 旧闻 黑料", limit=8
+                    )
+                docs.extend(baidu_docs)
+            except Exception as exc:  # noqa: BLE001
+                errors.append({"engine": "baidu_search", "error": str(exc)})
+
         # 过滤：只保留与实体相关且具有负面/澄清价值的材料
         filtered: list[dict[str, Any]] = []
         seen: set[str] = set()

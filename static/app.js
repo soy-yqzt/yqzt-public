@@ -393,7 +393,7 @@
     if (!name) { toast("请先填写人物或 IP 名称", "error"); return; }
     const aliases = $("#entityAliases").value.split(/[,，、\s]+/).map((x) => x.trim()).filter(Boolean);
     showLoading("正在收录并检索", [
-      "正在检索 360 / 搜狗 / 必应公开网页与 B 站…",
+      "正在检索 360 / 百度 / 搜狗 / 必应公开网页与 B 站…",
       "正在过滤无关结果并聚合重复事件…",
       "正在调用 AI 抽取定级事实（未配置时使用规则兜底）…",
       "正在按 V3.0 规则计算等级并写入档案…",
@@ -423,7 +423,7 @@
 
   async function collectFromHot(name, title, category, source) {
     showLoading(`正在从热搜收录「${name}」`, [
-      "正在用热搜事件检索公开网页与 B 站…",
+      "正在用热搜事件检索 360 / 百度等公开网页与 B 站…",
       "正在过滤无关结果并聚合重复事件…",
       "正在按 V3.0 规则计算等级并写入档案…",
     ]);

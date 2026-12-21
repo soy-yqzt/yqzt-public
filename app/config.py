@@ -51,6 +51,9 @@ DEFAULT_MARKET_SCOPE = "domestic"
 SCRAPE_TIMEOUT = float(os.getenv("SCRAPE_TIMEOUT", "15"))
 SCRAPE_CONCURRENCY = int(os.getenv("SCRAPE_CONCURRENCY", "4"))
 HISTORY_MAX_RESULTS = int(os.getenv("HISTORY_MAX_RESULTS", "40"))
+# 百度网页搜索对数据中心出口风控较严，命中安全验证时自动降级到其他引擎；
+# 如线上长期不可用，可设置 BAIDU_SEARCH_ENABLED=0 关闭该补充检索。
+BAIDU_SEARCH_ENABLED = os.getenv("BAIDU_SEARCH_ENABLED", "1").strip().lower() not in {"0", "false", "off"}
 
 # ---------------------------------------------------------------------------
 # 热搜抓取调度
@@ -184,6 +187,13 @@ SOURCES = {
         "url": "https://www.bing.com/search",
         "available": True,
         "note": "网页搜索结果页；中文短名召回不稳定",
+    },
+    "baidu": {
+        "name": "百度搜索",
+        "tier": "history",
+        "url": "https://www.baidu.com/s",
+        "available": True,
+        "note": "网页搜索结果页，优先移动端；数据中心出口可能触发安全验证",
     },
     "weibo": {
         "name": "微博热搜",
