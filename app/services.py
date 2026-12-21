@@ -3237,7 +3237,19 @@ def list_ai_tasks(status: str = "pending_agent", limit: int = 50) -> list[dict[s
             WHERE t.status=? ORDER BY t.id DESC LIMIT ?""",
             (status, limit),
         ).fetchall()
+        pending_counts = {
+            int(row["entity_id"]): int(row["c"])
+            for row in conn.execute(
+                """SELECT entity_id, COUNT(*) AS c FROM events
+                WHERE ai_status='pending_agent' AND entity_id IS NOT NULL
+                GROUP BY entity_id"""
+            ).fetchall()
+        }
     tasks = [_ai_task_dict(r) for r in rows]
+    for task in tasks:
+        total = pending_counts.get(int(task.get("entity_id") or 0), 0)
+        task["pending_events"] = total
+        task["remaining_events"] = max(0, total - int(task.get("event_count") or 0))
     if status == "pending_agent":
         for task in tasks:
             try:

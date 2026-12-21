@@ -1157,11 +1157,11 @@
     root.innerHTML = `<div class="list-empty">加载中…</div>`;
     try {
       const data = await api("/api/ai/tasks?status=pending_agent&limit=50");
-      state.aiTasks = data.tasks || [];
+      state.aiTasks = (data.tasks || []).slice().sort((a, b) => a.id - b.id);
       $("#aiTaskCount").textContent = state.aiTasks.length;
       const eventTotal = state.aiTasks.reduce((sum, task) => sum + (task.event_count || 1), 0);
       $("#aiTaskHint").textContent = state.aiTasks.length
-        ? `共 ${state.aiTasks.length} 项待处理（${eventTotal} 条事件）；同一实体按批次合并，超出上限自动分批`
+        ? `共 ${state.aiTasks.length} 项待处理（${eventTotal} 条事件）；按提交顺序处理，同一实体的剩余事件排到队尾`
         : "队列已清空";
       if (!state.aiTasks.length) {
         root.innerHTML = `<div class="list-empty">当前没有待处理任务。</div>`;
@@ -1175,6 +1175,7 @@
             <div>
               <strong>${esc(task.entity_name || "")} · ${esc(task.event_title || "")}</strong>
               ${task.merged ? `<span class="badge badge-pending">合并 ${task.event_count} 条事件</span>` : ""}
+              ${task.remaining_events > 0 ? `<span class="badge badge-pending">还有下一批（剩余 ${task.remaining_events} 条）</span>` : ""}
               <div class="muted">任务 #${task.id} · ${esc(task.provider || "TRAE Agent")} · ${formatTime(task.created_at)}</div>
             </div>
             <span class="badge badge-pending">待处理</span>
@@ -1313,6 +1314,7 @@
     }
     // 不在前端做严格 JSON.parse：模型输出可能带代码块、反引号或尾逗号，
     // 统一交给后端修复与校验，避免误报“JSON 格式错误”。
+    const submitted = state.aiTasks.find((task) => task.id === taskId);
     try {
       await api(`/api/ai/tasks/${taskId}/submit`, {
         method: "POST",
@@ -1321,8 +1323,14 @@
       clearAiDraft(taskId);
       await Promise.all([loadAiTasks(), loadEntities(), loadDashboard()]);
       if (state.entityId) await loadDetail(state.entityId);
-      toast(state.aiTasks.length ? "结果已回填，已自动打开下一条" : "结果已回填，队列已清空", "ok");
-      if (state.aiTasks.length) openNextAiTask();
+      const next = state.aiTasks[0];
+      if (next) {
+        const sameEntity = submitted && next.entity_name === submitted.entity_name;
+        toast(sameEntity ? "本批已回填，已打开该实体的下一批" : "结果已回填，已自动打开下一条", "ok");
+        openNextAiTask();
+      } else {
+        toast("结果已回填，队列已清空", "ok");
+      }
     } catch (err) {
       toast(`回填失败：${err.message}`, "error");
     }

@@ -406,6 +406,19 @@ class ConsolidateTests(unittest.TestCase):
         self.assertEqual(row["event_id"], 1)
         self.assertEqual(json.loads(row["request_meta"])["event_ids"], [1])
 
+    def test_list_pending_tasks_reports_remaining_batches(self):
+        entity_id = self._seed(8)
+        entity = services.get_entity(entity_id)
+        with db() as conn:
+            services._consolidate_agent_tasks(conn, entity)
+        tasks = services.list_ai_tasks("pending_agent")
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0]["event_count"], ai.AGENT_BATCH_MAX_EVENTS)
+        self.assertEqual(tasks[0]["pending_events"], 8)
+        self.assertEqual(
+            tasks[0]["remaining_events"], 8 - ai.AGENT_BATCH_MAX_EVENTS
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
