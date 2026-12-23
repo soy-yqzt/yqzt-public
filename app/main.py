@@ -31,7 +31,7 @@ async def lifespan(app: FastAPI):
         await services.stop_hot_scheduler()
 
 
-app = FastAPI(title="舆情侦探", version="3.2.5", lifespan=lifespan)
+app = FastAPI(title="舆情侦探", version="3.3.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(config.STATIC_DIR)), name="static")
 
 
@@ -63,6 +63,11 @@ class CollectRequest(BaseModel):
 
 class AiSubmitRequest(BaseModel):
     output: str | dict[str, Any]
+
+
+class AiBatchSubmitRequest(BaseModel):
+    output: str | dict[str, Any]
+    event_ids: list[int] = Field(default_factory=list)
 
 
 class AiSettingsRequest(BaseModel):
@@ -160,6 +165,18 @@ class AdjudicateRequest(BaseModel):
     operator: str = "admin"
 
 
+class UnrelatedRequest(BaseModel):
+    reason: str = ""
+    operator: str = "admin"
+
+
+class ReviewBatchRequest(BaseModel):
+    action: str
+    event_ids: list[int] = Field(min_length=1)
+    reason: str = ""
+    operator: str = "admin"
+
+
 class RulesPayload(BaseModel):
     thresholds: dict[str, Any] = Field(default_factory=dict)
     floors: dict[str, Any] = Field(default_factory=dict)
@@ -194,7 +211,7 @@ async def health():
     return {
         "ok": True,
         "service": "舆情侦探",
-        "version": "3.2.5",
+        "version": "3.3.0",
         "ruleVersion": grading.RULE_VERSION,
         "ai": ai.status(),
         "sources": [
@@ -385,12 +402,33 @@ async def ai_tasks(
     return {"tasks": services.list_ai_tasks(status, max(1, min(limit, 200)))}
 
 
+@app.get("/api/ai/tasks/all-prompt")
+async def ai_tasks_all_prompt(_: None = Depends(require_admin)):
+    """“处理全部任务”总指令：合并多个实体的待处理任务，一次回填。"""
+    bundle = services.build_all_tasks_bundle()
+    if not bundle.get("event_ids"):
+        raise HTTPException(status_code=400, detail="当前没有待处理任务")
+    return bundle
+
+
 @app.get("/api/ai/tasks/{task_id}")
 async def ai_task_detail(task_id: int):
     try:
         return services.get_ai_task(task_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/ai/tasks/submit-batch")
+async def ai_tasks_submit_batch(body: AiBatchSubmitRequest, _: None = Depends(require_admin)):
+    """一次性回填“处理全部任务”的 AI 结果（跨实体，以事件ID为键）。"""
+    try:
+        result = services.submit_ai_tasks_batch(
+            body.output, body.event_ids or None
+        )
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/ai/tasks/{task_id}/submit")
@@ -441,6 +479,32 @@ async def update_rules_config(body: RulesPayload, _: None = Depends(require_admi
 @app.get("/api/admin/review-queue")
 async def review_queue(_: None = Depends(require_admin)):
     return {"items": services.review_queue()}
+
+
+@app.post("/api/admin/review/batch")
+async def review_batch(body: ReviewBatchRequest, _: None = Depends(require_admin)):
+    """待复核判定页批量操作：按原定级归档选中 / 删除选中。"""
+    try:
+        if body.action == "archive":
+            return services.batch_review_archive(
+                body.event_ids, reason=body.reason, operator=body.operator
+            )
+        if body.action == "delete":
+            return services.batch_review_delete(body.event_ids, operator=body.operator)
+        raise ValueError("action 必须是 archive 或 delete")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/admin/events/{event_id}/unrelated")
+async def flag_unrelated(event_id: int, body: UnrelatedRequest, _: None = Depends(require_admin)):
+    """前台人工校正：标记该舆情与实体无关，进入待复核队列。"""
+    try:
+        return services.flag_event_unrelated(event_id, reason=body.reason, operator=body.operator)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/admin/events/{event_id}/level/override")

@@ -152,6 +152,31 @@
   border: 1px solid #fedf89;
 }
 
+/* 待复核判定：与实体无关标签 + 批量操作条 */
+.tag-unrelated {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #92400e;
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+}
+.review-batch-bar {
+  margin-top: 10px;
+  padding: 10px 0 2px;
+  border-top: 1px dashed var(--line-strong);
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.review-check-col { width: 34px; text-align: center; }
+.admin-table .review-check-col input[type="checkbox"] { accent-color: #2563eb; cursor: pointer; }
+
 .hot-source-row {
   display: flex;
   align-items: center;

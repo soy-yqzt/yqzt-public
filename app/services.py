@@ -3389,6 +3389,280 @@ def skip_ai_task(task_id: int, reason: str = "") -> None:
             recalc_entity(conn, int(entity["id"]))
 
 
+def _pending_task_events(conn: Any, event_ids: list[int]) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    for event_id in event_ids:
+        row = conn.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
+        if not row:
+            continue
+        events.append(_event_dict(row))
+    return events
+
+
+def build_all_tasks_bundle() -> dict[str, Any]:
+    """构造“处理全部任务”总指令：合并多个实体的待处理任务，一次回填。
+
+    上限：AI_ALL_TASKS_MAX_EVENTS 条事件 / AI_ALL_TASKS_MAX_TASKS 项任务，
+    超出部分保留在队列中，本轮回填后继续下一轮；事件ID全局唯一，
+    返回 JSON 以事件ID为键即可准确对账。
+    """
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT t.*, en.name AS entity_name FROM ai_tasks t
+            LEFT JOIN entities en ON en.id=t.entity_id
+            WHERE t.status='pending_agent' ORDER BY t.id ASC"""
+        ).fetchall()
+        tasks = [_ai_task_dict(row) for row in rows]
+        selected: list[dict[str, Any]] = []
+        remaining_tasks = 0
+        included_events = 0
+        entity_groups: dict[int, list[dict[str, Any]]] = {}
+        for task in tasks:
+            event_ids = [int(x) for x in (task["request_meta"].get("event_ids") or [])]
+            if not event_ids and task.get("event_id"):
+                event_ids = [int(task["event_id"])]
+            events = _pending_task_events(conn, event_ids)
+            events = [
+                event for event in events
+                if event.get("ai_status") == "pending_agent"
+            ]
+            if not events:
+                # 任务全部事件已被合并/删除，任务失效。
+                conn.execute("DELETE FROM ai_tasks WHERE id=?", (task["id"],))
+                continue
+            if (
+                len(selected) >= config.AI_ALL_TASKS_MAX_TASKS
+                or included_events + len(events) > config.AI_ALL_TASKS_MAX_EVENTS
+            ):
+                remaining_tasks += 1
+                continue
+            selected.append(task)
+            included_events += len(events)
+            entity_groups.setdefault(int(task["entity_id"]), []).extend(events)
+        groups: list[tuple[dict[str, Any], list[tuple[dict[str, Any], list[dict[str, Any]]]]]] = []
+        for entity_id, events in entity_groups.items():
+            entity = _entity_dict(
+                conn.execute("SELECT * FROM entities WHERE id=?", (entity_id,)).fetchone()
+            )
+            if not entity:
+                continue
+            items = []
+            for event in events:
+                docs = _event_documents(conn, int(event["id"]))
+                if docs:
+                    items.append((event, docs))
+            if items:
+                groups.append((entity, items))
+    if not groups:
+        return {
+            "prompt": "",
+            "task_ids": [],
+            "event_ids": [],
+            "task_count": 0,
+            "event_count": 0,
+            "remaining_tasks": 0,
+            "max_events": config.AI_ALL_TASKS_MAX_EVENTS,
+            "max_tasks": config.AI_ALL_TASKS_MAX_TASKS,
+        }
+    built = ai.build_multi_entity_task(groups)
+    return {
+        "prompt": f"{built['system']}\n\n{built['user']}",
+        "task_ids": [int(task["id"]) for task in selected],
+        "event_ids": built["event_ids"],
+        "task_count": len(selected),
+        "event_count": len(built["event_ids"]),
+        "entity_names": built["entity_names"],
+        "remaining_tasks": remaining_tasks,
+        "max_events": config.AI_ALL_TASKS_MAX_EVENTS,
+        "max_tasks": config.AI_ALL_TASKS_MAX_TASKS,
+        "promptVersion": built["promptVersion"],
+    }
+
+
+def submit_ai_tasks_batch(
+    payload: str | dict[str, Any],
+    event_ids: list[int] | None = None,
+) -> dict[str, Any]:
+    """一次性回填“处理全部任务”的结果：跨实体、以事件ID为键。"""
+    with db() as conn:
+        if event_ids:
+            target_ids = [int(x) for x in event_ids]
+        else:
+            target_ids = [
+                int(row["id"]) for row in conn.execute(
+                    "SELECT id FROM events WHERE ai_status='pending_agent' ORDER BY id"
+                ).fetchall()
+            ]
+        if not target_ids:
+            raise ValueError("当前没有待处理事件，请刷新队列")
+        event_docs: dict[int, list[dict[str, Any]]] = {}
+        events: dict[int, dict[str, Any]] = {}
+        for event_id in target_ids:
+            row = conn.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
+            if not row:
+                continue
+            event = _event_dict(row)
+            if event.get("ai_status") != "pending_agent":
+                raise ValueError(f"事件 {event_id} 已处理，请刷新队列后重新复制任务")
+            docs = _event_documents(conn, event_id)
+            if not docs:
+                raise ValueError(f"事件 {event_id} 没有材料，无法定级")
+            events[event_id] = event
+            event_docs[event_id] = docs
+    if not event_docs:
+        raise ValueError("待处理事件均不存在，请刷新队列")
+    parsed = ai.parse_batch_output(payload, event_docs)
+    meta = {
+        "status": "ok",
+        "provider": config.AI_PROVIDER_NAME or "TRAE Agent",
+        "model": config.AI_AGENT_MODEL,
+        "latency_ms": 0,
+    }
+    entity_by_id: dict[int, dict[str, Any]] = {}
+    with db() as conn:
+        for event_id in events:
+            entity_id = int(events[event_id]["entity_id"])
+            if entity_id not in entity_by_id:
+                entity_by_id[entity_id] = _entity_dict(
+                    conn.execute("SELECT * FROM entities WHERE id=?", (entity_id,)).fetchone()
+                )
+        for event_id, (facts, raw) in parsed.items():
+            entity = entity_by_id[int(events[event_id]["entity_id"])]
+            _apply_event_result(conn, entity, event_id, facts, {**meta, "raw": raw})
+        # 标记覆盖到的任务：其事件全部已回填。
+        covered = set(parsed)
+        for task_row in conn.execute(
+            "SELECT id, request_meta FROM ai_tasks WHERE status='pending_agent'"
+        ).fetchall():
+            meta_obj = pj(task_row["request_meta"], {})
+            ids = [int(x) for x in (meta_obj.get("event_ids") or [])]
+            if not ids:
+                raw_event = conn.execute(
+                    "SELECT event_id FROM ai_tasks WHERE id=?", (task_row["id"],)
+                ).fetchone()
+                ids = [int(raw_event["event_id"])] if raw_event and raw_event["event_id"] else []
+            if ids and set(ids) <= covered:
+                conn.execute(
+                    """UPDATE ai_tasks SET status='agent_ok', provider=?, model=?,
+                    response_json=?, error='', latency_ms=0 WHERE id=?""",
+                    (meta["provider"], meta["model"], j(payload), task_row["id"]),
+                )
+        for entity_id, entity in entity_by_id.items():
+            _merge_same_events(conn, entity_id)
+            _consolidate_agent_tasks(conn, entity)
+            recalc_entity(conn, entity_id)
+        remaining_events = conn.execute(
+            "SELECT COUNT(*) c FROM events WHERE ai_status='pending_agent'"
+        ).fetchone()["c"]
+    return {
+        "applied_event_ids": sorted(parsed),
+        "entity_count": len(entity_by_id),
+        "remaining_events": int(remaining_events or 0),
+    }
+
+
+def flag_event_unrelated(
+    event_id: int,
+    *,
+    reason: str = "",
+    operator: str = "admin",
+) -> dict[str, Any]:
+    """前台人工校正：标记“该舆情与实体无关”，进入待复核队列。"""
+    with db() as conn:
+        row = conn.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
+        if not row:
+            raise KeyError("事件不存在")
+        old = _event_dict(row)
+        now = now_iso()
+        due = (datetime.now() + timedelta(days=7)).isoformat(timespec="seconds")
+        conn.execute(
+            """UPDATE events SET unrelated_flag=1, eval_status='pending_review',
+            basis_due_at=?, updated_at=? WHERE id=?""",
+            (due, now, event_id),
+        )
+        note = reason.strip() or "前台标记：该舆情与实体无关"
+        log_change(
+            conn, entity_id=old["entity_id"], event_id=event_id,
+            from_level=old.get("level"), to_level=old.get("level"),
+            from_score=old.get("level_score"), to_score=old.get("level_score"),
+            action="flag_unrelated", reason=note,
+            rule_version=grading.RULE_VERSION, operator=operator,
+        )
+        conn.execute(
+            """INSERT INTO corrections(entity_id, event_id, field, old_value, new_value, reason, operator, created_at)
+            VALUES (?,?,?,?,?,?,?,?)""",
+            (old["entity_id"], event_id, "unrelated_flag", "0", "1", note, operator, now),
+        )
+        recalc_entity(conn, old["entity_id"])
+    return get_entity_detail(old["entity_id"])
+
+
+def batch_review_archive(
+    event_ids: list[int],
+    *,
+    reason: str = "",
+    operator: str = "admin",
+) -> dict[str, Any]:
+    """待复核判定页：批量按原定级归档选中事件。"""
+    archived: list[int] = []
+    failed: list[dict[str, Any]] = []
+    note = reason.strip() or "批量按原定级归档"
+    affected: set[int] = set()
+    for raw_id in event_ids:
+        event_id = int(raw_id)
+        try:
+            with db() as conn:
+                row = conn.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
+                if not row:
+                    raise ValueError("事件不存在")
+                event = _event_dict(row)
+                level = event.get("level") or "blue"
+                basis_list = pj(event.get("level_basis"), []) or []
+                if level in {"red", "orange"} and not basis_list:
+                    raise ValueError("红色/橙色归档必须先补充定级依据")
+                now = now_iso()
+                conn.execute(
+                    """UPDATE events SET eval_status='effective', basis_due_at=NULL,
+                    unrelated_flag=0, archived_at=?, updated_at=? WHERE id=?""",
+                    (now, now, event_id),
+                )
+                log_change(
+                    conn, entity_id=event["entity_id"], event_id=event_id,
+                    from_level=level, to_level=level,
+                    from_score=event.get("level_score"), to_score=event.get("level_score"),
+                    action="batch_archive", reason=note,
+                    rule_version=grading.RULE_VERSION, operator=operator,
+                )
+                conn.execute(
+                    """INSERT INTO corrections(entity_id, event_id, field, old_value, new_value, reason, operator, created_at)
+                    VALUES (?,?,?,?,?,?,?,?)""",
+                    (event["entity_id"], event_id, "eval_status",
+                     event.get("eval_status") or "", "effective", note, operator, now),
+                )
+                affected.add(int(event["entity_id"]))
+            archived.append(event_id)
+        except (KeyError, ValueError) as exc:
+            failed.append({"id": event_id, "error": str(exc)})
+    for entity_id in affected:
+        with db() as conn:
+            recalc_entity(conn, entity_id)
+    return {"archived": archived, "failed": failed}
+
+
+def batch_review_delete(event_ids: list[int], *, operator: str = "admin") -> dict[str, Any]:
+    """待复核判定页：批量删除选中事件。"""
+    deleted: list[int] = []
+    failed: list[dict[str, Any]] = []
+    for raw_id in event_ids:
+        event_id = int(raw_id)
+        try:
+            delete_event(event_id, operator=operator)
+            deleted.append(event_id)
+        except (KeyError, ValueError) as exc:
+            failed.append({"id": event_id, "error": str(exc)})
+    return {"deleted": deleted, "failed": failed}
+
+
 def override_event_level(
     event_id: int,
     level: str,
@@ -3459,7 +3733,7 @@ def adjudicate_event(
         now = now_iso()
         conn.execute(
             """UPDATE events SET level=?, eval_status='effective', level_basis=?,
-            basis_due_at=NULL, archived_at=?, updated_at=? WHERE id=?""",
+            basis_due_at=NULL, unrelated_flag=0, archived_at=?, updated_at=? WHERE id=?""",
             (level, j(basis_list), now, now, event_id),
         )
         log_change(

@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>舆情侦探 · 管理后台</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3.2.3-20261214" />
-  <link rel="stylesheet" href="/static/admin.css?v=3.2.3-20261214" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.3.0-20261223" />
+  <link rel="stylesheet" href="/static/admin.css?v=3.3.0-20261223" />
 </head>
 <body>
   <header class="topbar">
@@ -130,6 +130,13 @@
           <button id="reloadReview" class="btn btn-ghost" type="button">刷新队列</button>
         </div>
         <div id="reviewSummary" class="admin-note">正在加载待复核队列…</div>
+        <div class="panel-head review-batch-bar">
+          <div class="hint" id="reviewBatchInfo">尚未选择事件</div>
+          <div class="row-actions">
+            <button id="reviewArchiveSelectedBtn" class="btn btn-primary" type="button" disabled>归档选中（按原定级）</button>
+            <button id="reviewDeleteSelectedBtn" class="btn btn-danger" type="button" disabled>删除选中</button>
+          </div>
+        </div>
         <div id="reviewTable" class="admin-table-wrap admin-scroll-list"></div>
       </section>
     </section>
@@ -471,6 +478,6 @@
   </div>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="/static/admin.js?v=3.2.3-20261214"></script>
+  <script src="/static/admin.js?v=3.3.0-20261223"></script>
 </body>
 </html>

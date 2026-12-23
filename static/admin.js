@@ -13,6 +13,7 @@
     hotAlerts: [],
     hotAlertStats: {},
     reviewItems: [],
+    reviewSelected: new Set(),
     reviewEvent: null,
     entityTotal: 0,
     rules: null,
@@ -539,6 +540,10 @@
     try {
       const data = await api("/api/admin/review-queue");
       state.reviewItems = data.items || [];
+      state.reviewSelected = new Set(
+        [...state.reviewSelected].filter((id) =>
+          state.reviewItems.some((item) => item.id === id)),
+      );
       renderReview();
     } catch (err) {
       $("#reviewTable").innerHTML = `<div class="hint">加载失败：${esc(err.message)}</div>`;
@@ -550,13 +555,17 @@
     $("#reviewSummary").textContent = items.length
       ? `共 ${items.length} 个待复核事件。红 / 橙归档需要已有或补充可核实依据。`
       : "当前没有待复核事件。";
+    updateReviewBatchBar();
     if (!items.length) {
       $("#reviewTable").innerHTML = `<div class="hint">队列已清空。</div>`;
       return;
     }
     $("#reviewTable").innerHTML = `
       <table class="admin-table">
-        <thead><tr><th>实体 / 事件</th><th>当前等级</th><th>依据</th><th>补证截止</th><th>更新时间</th><th>操作</th></tr></thead>
+        <thead><tr>
+          <th class="review-check-col"><input type="checkbox" id="reviewCheckAll" title="全选 / 反选" /></th>
+          <th>实体 / 事件</th><th>当前等级</th><th>依据</th><th>补证截止</th><th>更新时间</th><th>操作</th>
+        </tr></thead>
         <tbody>
           ${items.map((item) => {
             const basis = item.level_basis || [];
@@ -564,10 +573,14 @@
             const docUrl = ((item.documents || []).find((doc) => doc && safeUrl(doc.url)) || {}).url || "";
             const original = safeUrl(item.primaryUrl) || safeUrl(basisUrl) || safeUrl(docUrl);
             return `
-              <tr>
+              <tr data-review-row="${item.id}">
+                <td class="review-check-col">
+                  <input type="checkbox" data-review-check="${item.id}" ${state.reviewSelected.has(item.id) ? "checked" : ""} />
+                </td>
                 <td>
                   <div class="cell-title">${esc(item.entity_name || "—")}</div>
                   <div class="cell-sub">${esc(item.title || "")}</div>
+                  ${item.unrelated_flag ? `<span class="tag tag-unrelated">与实体无关</span>` : ""}
                 </td>
                 <td>${levelBadge(item.level)}</td>
                 <td>${esc(basis.length)} 条</td>
@@ -587,6 +600,46 @@
           }).join("")}
         </tbody>
       </table>`;
+    $("#reviewCheckAll").addEventListener("change", (event) => {
+      const checked = event.target.checked;
+      state.reviewSelected = checked
+        ? new Set(items.map((item) => item.id))
+        : new Set();
+      renderReview();
+    });
+  }
+
+  function updateReviewBatchBar() {
+    const count = state.reviewSelected.size;
+    $("#reviewBatchInfo").textContent = count
+      ? `已选择 ${count} 个事件；归档将按各自当前定级写入，删除将一并移除信源与依据。`
+      : "勾选事件后可批量归档或删除。";
+    $("#reviewArchiveSelectedBtn").disabled = count === 0;
+    $("#reviewDeleteSelectedBtn").disabled = count === 0;
+  }
+
+  async function batchReview(action) {
+    const eventIds = [...state.reviewSelected];
+    if (!eventIds.length) return;
+    const label = action === "archive" ? "按原定级归档" : "删除";
+    if (!window.confirm(`确认${label}选中的 ${eventIds.length} 个事件？`)) return;
+    try {
+      const result = await api("/api/admin/review/batch", {
+        method: "POST",
+        body: JSON.stringify({ action, event_ids: eventIds, operator: "admin" }),
+      });
+      const okIds = result.archived || result.deleted || [];
+      const failed = result.failed || [];
+      let message = `已${label} ${okIds.length} 个事件`;
+      if (failed.length) {
+        message += `，${failed.length} 个失败（首个：${failed[0].error}）`;
+      }
+      toast(message, failed.length && !okIds.length ? "error" : "ok");
+      state.reviewSelected = new Set();
+      await Promise.all([loadReview(), loadEntities()]);
+    } catch (err) {
+      toast(err.message, "error");
+    }
   }
 
   function openReviewModal(eventId) {
@@ -1276,6 +1329,18 @@
       const deleteBtn = event.target.closest("[data-review-delete]");
       if (deleteBtn) deleteReviewEvent(Number(deleteBtn.dataset.reviewDelete));
     });
+
+    $("#reviewTable").addEventListener("change", (event) => {
+      const check = event.target.closest("[data-review-check]");
+      if (!check) return;
+      const id = Number(check.dataset.reviewCheck);
+      if (check.checked) state.reviewSelected.add(id);
+      else state.reviewSelected.delete(id);
+      updateReviewBatchBar();
+    });
+
+    $("#reviewArchiveSelectedBtn").addEventListener("click", () => batchReview("archive"));
+    $("#reviewDeleteSelectedBtn").addEventListener("click", () => batchReview("delete"));
 
     $("#hotAlerts").addEventListener("click", (event) => {
       const entityBtn = event.target.closest("[data-alert-entity]");

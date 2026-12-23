@@ -750,6 +750,77 @@ def parse_batch_output(
     return results
 
 
+def build_multi_entity_task(
+    groups: list[tuple[dict[str, Any], list[tuple[dict[str, Any], list[dict[str, Any]]]]]],
+) -> dict[str, Any]:
+    """把多个实体的待处理任务合并为一个总任务，一次返回所有事件结果。
+
+    用于“处理全部任务”：输出仍是以事件ID为键的 JSON 对象，
+    事件ID全局唯一，因此跨实体也不会混淆。
+    """
+    context_template = USER_TEMPLATE.split("请严格输出以下 JSON：", 1)[0]
+    sections: list[str] = []
+    all_event_ids: list[int] = []
+    for entity, items in groups:
+        all_event_ids.extend(int(event.get("id")) for event, _ in items)
+        entity_name = entity.get("name") or ""
+        blocks = [f"===== 实体：{entity_name} ====="]
+        for event, docs in items:
+            fields = dict(
+                name=entity_name,
+                category=entity.get("category") or "celebrity",
+                market_scope=entity.get("market_scope") or "domestic",
+                title=event.get("title") or "",
+                summary=clean_text(event.get("summary"))[:800],
+                materials=_materials(docs),
+            )
+            blocks.append(
+                f"----- 事件 event_id={event.get('id')} -----\n"
+                + context_template.format(**fields).strip()
+            )
+        sections.append("\n".join(blocks))
+    empty_event = {
+        "facts": [],
+        "red_flags": [],
+        "flags": [],
+        "tainted": False,
+        "cleared": False,
+        "subject_role": "unknown",
+        "subject_note": "",
+    }
+    skeleton = {str(event_id): dict(empty_event) for event_id in all_event_ids}
+    user = (
+        f"你将一次处理 {len(groups)} 个实体共 {len(all_event_ids)} 个事件。\n"
+        "请为每个事件独立抽取事实，严禁跨事件复用材料或证据编号"
+        "（每个事件的材料编号 b1、b2… 只在该事件内有效）。\n"
+        "每个事件都必须有结果，不得遗漏。\n\n"
+        + "\n\n".join(sections)
+        + "\n\n请严格输出以下 JSON：\n"
+        + json.dumps(skeleton, ensure_ascii=False, indent=2)
+        + "\n\n输出要求：\n"
+        + f"- 顶层对象的键必须且只能是：{', '.join(str(x) for x in all_event_ids)}"
+        + f"（共 {len(all_event_ids)} 个），不得新增、遗漏或重复。\n"
+        + "- 每个键的值是一个事件结果对象，字段与单事件结果完全相同。\n"
+        + "- 禁止输出 events 数组，禁止在每个结果里重复 event_id。\n"
+        + "- 只输出 JSON 对象，不要输出分析过程、Markdown 或解释。\n\n"
+        + FIELD_RULES
+    )
+    return {
+        "capability": "AI-06",
+        "batch": True,
+        "all_tasks": True,
+        "event_ids": all_event_ids,
+        "system": SYSTEM_PROMPT,
+        "user": user,
+        "entity_names": [group[0].get("name") or "" for group in groups],
+        "instructions": (
+            f"输出以事件ID为键的 JSON 对象，必须覆盖全部 {len(all_event_ids)} 个事件："
+            f"{', '.join(str(x) for x in all_event_ids)}。"
+        ),
+        "promptVersion": AGENT_PROMPT_VERSION,
+    }
+
+
 async def analyze_event(
     entity: dict[str, Any],
     event: dict[str, Any],

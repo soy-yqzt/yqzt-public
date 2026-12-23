@@ -77,6 +77,7 @@
   function eventBadges(event) {
     const badges = [];
     if (event.eval_status === "pending_review") badges.push('<span class="badge badge-pending">待复核</span>');
+    if (event.unrelated_flag) badges.push('<span class="badge badge-pending">与实体无关</span>');
     if (event.cleared) badges.push('<span class="badge badge-cleared">已澄清 / 胜诉</span>');
     if (event.tainted) badges.push('<span class="badge badge-tainted">高风险标记</span>');
     if (event.red_flag) {
@@ -746,6 +747,7 @@
     $("#clearUrl").value = "";
     $("#clearDate").value = new Date().toISOString().slice(0, 10);
     $("#doubleReviewed").checked = false;
+    $("#unrelatedReason").value = "";
     $("#adminModal").classList.remove("hidden");
     if (focusClear) {
       setTimeout(() => $("#clearType").scrollIntoView({ behavior: "smooth", block: "center" }), 80);
@@ -1241,19 +1243,208 @@
     }
   }
 
+  async function fetchAllTasksBundle() {
+    // 后端合并多个实体的待处理任务并给出总指令与上限信息。
+    return api("/api/ai/tasks/all-prompt");
+  }
+
   async function copyAllAiTasks() {
     if (!state.aiTasks.length) {
       toast("当前没有待处理任务", "error");
       return;
     }
-    const bundle = state.aiTasks.map((task) => (
-      `===== 任务 #${task.id}（${task.entity_name || ""} · ${task.event_title || ""}）=====\n${taskPrompt(task)}`
-    )).join("\n\n");
     try {
-      await navigator.clipboard.writeText(bundle);
-      toast(`已复制 ${state.aiTasks.length} 条任务，可一次粘贴到 TRAE 处理`, "ok");
+      const bundle = await fetchAllTasksBundle();
+      const text = bundle.prompt || "";
+      if (!text) {
+        toast("当前没有待处理任务", "error");
+        return;
+      }
+      await navigator.clipboard.writeText(text);
+      const extra = bundle.remaining_tasks
+        ? `；另有 ${bundle.remaining_tasks} 项任务将在下一轮处理`
+        : "";
+      toast(
+        `已复制总指令：${bundle.task_count} 项任务 / ${bundle.event_count} 条事件${extra}`,
+        "ok",
+      );
     } catch (err) {
-      toast("复制失败，请使用单条“复制任务”", "error");
+      if (err.authRequired) {
+        toast("需要管理员令牌才能读取队列", "error");
+      } else {
+        toast(`生成总指令失败：${err.message}`, "error");
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // 处理全部任务：一次回填全部待处理任务
+  // ------------------------------------------------------------------
+  function allTasksDraftKey() {
+    return "yqzt.aiAllTasksDraft";
+  }
+
+  function loadAllTasksDraft() {
+    try {
+      return JSON.parse(localStorage.getItem(allTasksDraftKey()) || "null") || {};
+    } catch (err) {
+      return {};
+    }
+  }
+
+  function saveAllTasksDraft(output) {
+    const bundle = state.allTasksBundle || {};
+    try {
+      localStorage.setItem(allTasksDraftKey(), JSON.stringify({
+        event_ids: bundle.event_ids || [],
+        output: output || "",
+      }));
+    } catch (err) {
+      // 本地草稿不可用时不影响正常提交。
+    }
+  }
+
+  function clearAllTasksDraft() {
+    try {
+      localStorage.removeItem(allTasksDraftKey());
+    } catch (err) {
+      // ignore
+    }
+  }
+
+  async function openAllTasksModal() {
+    if (!state.aiTasks.length) {
+      toast("当前没有待处理任务", "error");
+      return;
+    }
+    let bundle;
+    try {
+      bundle = await fetchAllTasksBundle();
+    } catch (err) {
+      toast(err.authRequired ? "需要管理员令牌才能读取队列" : `生成总指令失败：${err.message}`, "error");
+      return;
+    }
+    state.allTasksBundle = bundle;
+    $("#allTasksPrompt").value = bundle.prompt || "";
+    const caps = `单次上限 ${bundle.max_events} 条事件 / ${bundle.max_tasks} 项任务`;
+    $("#allTasksMeta").textContent =
+      `本次合并 ${bundle.task_count} 项任务 / ${bundle.event_count} 条事件` +
+      (bundle.entity_names && bundle.entity_names.length ? `，涉及实体：${bundle.entity_names.join("、")}` : "");
+    $("#allTasksInfo").textContent = bundle.remaining_tasks
+      ? `已按提交顺序选取前 ${bundle.task_count} 项任务（${caps}）；剩余 ${bundle.remaining_tasks} 项任务将在本轮回填后进入下一轮。`
+      : `已包含全部待处理任务（${caps}）。`;
+    const draft = loadAllTasksDraft();
+    $("#allTasksOutput").value =
+      draft.output && (draft.event_ids || []).join(",") === (bundle.event_ids || []).join(",")
+        ? draft.output
+        : "";
+    $("#allTasksModal").classList.remove("hidden");
+  }
+
+  function closeAllTasksModal() {
+    $("#allTasksModal").classList.add("hidden");
+  }
+
+  async function copyAllPrompt() {
+    const text = $("#allTasksPrompt").value;
+    if (!text) {
+      toast("请先生成总任务指令", "error");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("总指令已复制，可直接粘贴到 TRAE 客户端", "ok");
+    } catch (err) {
+      toast("复制失败，请手动选择文本复制", "error");
+    }
+  }
+
+  async function pasteAllTasksOutput() {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) {
+        toast("剪贴板为空", "error");
+        return;
+      }
+      $("#allTasksOutput").value = text;
+      saveAllTasksDraft(text);
+      toast("已从剪贴板粘贴结果", "ok");
+    } catch (err) {
+      toast("浏览器未授权读取剪贴板，请手动粘贴到结果框", "error");
+    }
+  }
+
+  async function submitAllTasks() {
+    const bundle = state.allTasksBundle;
+    if (!bundle || !bundle.event_ids || !bundle.event_ids.length) {
+      toast("请先打开并复制总任务指令", "error");
+      return;
+    }
+    const output = $("#allTasksOutput").value;
+    if (!output.trim()) {
+      toast("请先粘贴 TRAE 返回的 JSON", "error");
+      return;
+    }
+    if (!output.includes("{")) {
+      toast("未检测到 JSON 对象，请检查粘贴内容", "error");
+      return;
+    }
+    if (output.includes("你是一名严谨的名人舆情定级事实抽取器") || output.trimStart().startsWith("实体：")) {
+      toast("请粘贴 TRAE 返回的 JSON 结果，不要粘贴第 1 步的任务提示词", "error");
+      return;
+    }
+    showLoading("正在回填全部任务", ["正在校验事件覆盖…", "正在写回事件结果…", "正在重算实体等级…"]);
+    try {
+      const result = await api("/api/ai/tasks/submit-batch", {
+        method: "POST",
+        body: JSON.stringify({
+          output,
+          event_ids: bundle.event_ids,
+        }),
+      });
+      hideLoading();
+      clearAllTasksDraft();
+      $("#allTasksOutput").value = "";
+      closeAllTasksModal();
+      await Promise.all([loadAiTasks(), loadEntities(), loadDashboard()]);
+      if (state.entityId) await loadDetail(state.entityId);
+      const applied = (result.applied_event_ids || []).length;
+      let message = `已回填 ${applied} 条事件（${result.entity_count || 0} 个实体）`;
+      if (result.remaining_events > 0) {
+        message += `；剩余 ${result.remaining_events} 条事件，可再次“处理全部任务”`;
+      } else {
+        message += "，队列已清空";
+      }
+      toast(message, "ok");
+    } catch (err) {
+      hideLoading();
+      toast(`批量回填失败：${err.message}`, "error");
+    }
+  }
+
+  function clearAllTasksOutput() {
+    $("#allTasksOutput").value = "";
+    clearAllTasksDraft();
+    toast("已清空结果", "ok");
+  }
+
+  async function submitUnrelated() {
+    const id = state.adminEventId;
+    if (!id) return;
+    if (!window.confirm("确认标记“该舆情与实体无关”？该事件将进入后台待复核队列，由管理员判定删除或归档。")) return;
+    const reason = $("#unrelatedReason").value.trim();
+    try {
+      const detail = await api(`/api/admin/events/${id}/unrelated`, {
+        method: "POST",
+        body: JSON.stringify({ reason, operator: "admin" }),
+      });
+      closeAdmin();
+      state.detail = detail;
+      renderDetail(detail);
+      await loadEntities();
+      toast("已标记为与实体无关，事件进入后台待复核队列", "ok");
+    } catch (err) {
+      toast(err.message, "error");
     }
   }
 
@@ -1378,9 +1569,18 @@
     $("#openHotBtn").addEventListener("click", openHot);
     $("#openAiTasksBtn").addEventListener("click", openAiTasks);
     $("#refreshAiTasksBtn").addEventListener("click", loadAiTasks);
+    $("#openAllTasksBtn").addEventListener("click", openAllTasksModal);
     $("#copyAllAiTasksBtn").addEventListener("click", copyAllAiTasks);
     $("#openNextAiTaskBtn").addEventListener("click", openNextAiTask);
     $("#aiTokenBtn").addEventListener("click", setAdminToken);
+    $("#copyAllPromptBtn").addEventListener("click", copyAllPrompt);
+    $("#pasteAllTasksBtn").addEventListener("click", pasteAllTasksOutput);
+    $("#clearAllTasksBtn").addEventListener("click", clearAllTasksOutput);
+    $("#submitAllTasksBtn").addEventListener("click", submitAllTasks);
+    $("#allTasksOutput").addEventListener("input", (e) => saveAllTasksDraft(e.target.value));
+    document.querySelectorAll("[data-close-all-tasks]").forEach((el) => {
+      el.addEventListener("click", closeAllTasksModal);
+    });
     document.querySelectorAll("[data-close-ai-tasks]").forEach((el) => {
       el.addEventListener("click", closeAiTasks);
     });
@@ -1593,12 +1793,14 @@
     $("#taintedOnBtn").addEventListener("click", () => submitTainted(true));
     $("#taintedOffBtn").addEventListener("click", () => submitTainted(false));
     $("#clearedBtn").addEventListener("click", submitCleared);
+    $("#unrelatedBtn").addEventListener("click", submitUnrelated);
 
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
       closeInputDialog(null);
       closeHot();
       closeReview();
+      closeAllTasksModal();
       closeAdmin();
     });
   }

@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS events (
     facts TEXT DEFAULT '{}',
     ai_status TEXT DEFAULT 'pending',
     basis_due_at TEXT,
+    unrelated_flag INTEGER DEFAULT 0,
     archived_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -596,6 +597,7 @@ def _migrate(conn: Any) -> None:
         },
         "events": {
             "archived_at": "TEXT",
+            "unrelated_flag": "INTEGER DEFAULT 0",
         },
     }
     for table, table_columns in table_additions.items():

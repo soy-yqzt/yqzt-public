@@ -649,6 +649,26 @@ a:hover { text-decoration: underline; }
 
 .ai-task-editor textarea[readonly] { background: #f9fafb; }
 
+/* 处理全部任务：与队列一致的双文本框（指令 + 回填结果） */
+#allTasksModal textarea {
+  display: block;
+  width: 100%;
+  min-height: 130px;
+  margin: 8px 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+#allTasksModal textarea[readonly] { background: #f9fafb; }
+#allTasksPrompt { max-height: 320px; }
+#allTasksOutput { min-height: 180px; }
+
 .ai-task-tip {
   font-size: 12px;
   line-height: 1.5;

@@ -36,6 +36,9 @@ if AI_MODE not in {"api", "trae_agent", "rule"}:
     AI_MODE = "api" if AI_API_KEY else "rule"
 AI_AGENT_MODEL = os.getenv("AI_AGENT_MODEL", "trae-client").strip()
 AI_ENABLED = AI_MODE in {"api", "trae_agent"}
+# 处理全部任务：一次合并回填的事件/任务上限（过多会导致 AI 输出被截断、事件遗漏）。
+AI_ALL_TASKS_MAX_EVENTS = int(os.getenv("AI_ALL_TASKS_MAX_EVENTS", "24"))
+AI_ALL_TASKS_MAX_TASKS = int(os.getenv("AI_ALL_TASKS_MAX_TASKS", "8"))
 
 # 可选：管理端令牌。为空时开发模式不校验。
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "").strip()
