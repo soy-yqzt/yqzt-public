@@ -138,7 +138,7 @@ class ConsolidateTests(unittest.TestCase):
         return entity_id
 
     def test_batch_is_capped(self):
-        entity_id = self._seed(8)
+        entity_id = self._seed(30)
         entity = services.get_entity(entity_id)
         with db() as conn:
             services._consolidate_agent_tasks(conn, entity)
@@ -147,6 +147,7 @@ class ConsolidateTests(unittest.TestCase):
             ).fetchall()
         self.assertEqual(len(rows), 1)
         meta = json.loads(rows[0]["request_meta"])
+        self.assertEqual(len(meta["event_ids"]), 24)
         self.assertEqual(len(meta["event_ids"]), ai.AGENT_BATCH_MAX_EVENTS)
         self.assertTrue(meta["batch"])
 
@@ -180,7 +181,7 @@ class ConsolidateTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(len(again), 1)
         meta = json.loads(rows[0]["request_meta"])
-        self.assertEqual(meta["event_ids"], list(range(1, ai.AGENT_BATCH_MAX_EVENTS + 1)))
+        self.assertEqual(meta["event_ids"], list(range(1, 9)))
         self.assertEqual(meta["promptVersion"], ai.AGENT_PROMPT_VERSION)
 
     def test_same_day_same_topic_clusters_into_one_event(self):
@@ -407,16 +408,16 @@ class ConsolidateTests(unittest.TestCase):
         self.assertEqual(json.loads(row["request_meta"])["event_ids"], [1])
 
     def test_list_pending_tasks_reports_remaining_batches(self):
-        entity_id = self._seed(8)
+        entity_id = self._seed(30)
         entity = services.get_entity(entity_id)
         with db() as conn:
             services._consolidate_agent_tasks(conn, entity)
         tasks = services.list_ai_tasks("pending_agent")
         self.assertEqual(len(tasks), 1)
         self.assertEqual(tasks[0]["event_count"], ai.AGENT_BATCH_MAX_EVENTS)
-        self.assertEqual(tasks[0]["pending_events"], 8)
+        self.assertEqual(tasks[0]["pending_events"], 30)
         self.assertEqual(
-            tasks[0]["remaining_events"], 8 - ai.AGENT_BATCH_MAX_EVENTS
+            tasks[0]["remaining_events"], 30 - ai.AGENT_BATCH_MAX_EVENTS
         )
 
 

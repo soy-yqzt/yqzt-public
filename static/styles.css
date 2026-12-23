@@ -649,8 +649,9 @@ a:hover { text-decoration: underline; }
 
 .ai-task-editor textarea[readonly] { background: #f9fafb; }
 
-/* 处理全部任务：与队列一致的双文本框（指令 + 回填结果） */
-#allTasksModal textarea {
+/* 处理全部任务：内嵌在任务抽屉中的双文本框（指令 + 回填结果） */
+#aiAllTasksPanel { border-color: #bfd3ff; background: #f8fbff; }
+#aiAllTasksPanel .ai-task-editor textarea {
   display: block;
   width: 100%;
   min-height: 130px;
@@ -665,7 +666,7 @@ a:hover { text-decoration: underline; }
   line-height: 1.5;
   resize: vertical;
 }
-#allTasksModal textarea[readonly] { background: #f9fafb; }
+#aiAllTasksPanel .ai-task-editor textarea[readonly] { background: #f9fafb; }
 #allTasksPrompt { max-height: 320px; }
 #allTasksOutput { min-height: 180px; }
 

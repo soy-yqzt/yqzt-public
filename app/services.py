@@ -3453,6 +3453,9 @@ def build_all_tasks_bundle() -> dict[str, Any]:
                     items.append((event, docs))
             if items:
                 groups.append((entity, items))
+        total_pending = int(conn.execute(
+            "SELECT COUNT(*) c FROM events WHERE ai_status='pending_agent'"
+        ).fetchone()["c"] or 0)
     if not groups:
         return {
             "prompt": "",
@@ -3461,6 +3464,7 @@ def build_all_tasks_bundle() -> dict[str, Any]:
             "task_count": 0,
             "event_count": 0,
             "remaining_tasks": 0,
+            "remaining_events": total_pending,
             "max_events": config.AI_ALL_TASKS_MAX_EVENTS,
             "max_tasks": config.AI_ALL_TASKS_MAX_TASKS,
         }
@@ -3473,6 +3477,7 @@ def build_all_tasks_bundle() -> dict[str, Any]:
         "event_count": len(built["event_ids"]),
         "entity_names": built["entity_names"],
         "remaining_tasks": remaining_tasks,
+        "remaining_events": max(0, total_pending - len(built["event_ids"])),
         "max_events": config.AI_ALL_TASKS_MAX_EVENTS,
         "max_tasks": config.AI_ALL_TASKS_MAX_TASKS,
         "promptVersion": built["promptVersion"],

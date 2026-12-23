@@ -74,6 +74,26 @@
     return `<span class="level-badge level-${cls}">${esc(label || LEVEL_LABEL[level] || "未定级")}</span>`;
   }
 
+  const FLOOR_LABELS = {
+    nationalHeat: "全国性热度（保底 20）",
+    seriousAllegation: "严重指控（保底 42）",
+    officialAcademic: "官方学术认定（保底 42）",
+    unclarifiedRumor: "未澄清谣言（保底 20）",
+    officialAction: "官方处置（保底 42）",
+  };
+  const SIGNAL_LABELS = {
+    tax: "涉税指控", tax_confirmed: "税务已定案",
+    prostitution: "涉嫖娼指控", prostitution_confirmed: "嫖娼已定案",
+    drug: "涉毒", drug_confirmed: "涉毒已定案", drug_pending: "涉毒待查",
+    political: "政治争议", political_confirmed: "政治立场实锤",
+    academic: "学术违规", exam: "考试违规",
+    business: "商业违规", professional: "职业违规", sports: "体育违规",
+    moral: "道德失范", sexual: "性相关指控",
+    conviction: "刑事定罪", conviction_overturned: "定罪被推翻",
+    administrative_penalty: "行政处罚", discipline_inspection: "纪检监察",
+    cleared: "澄清", dui: "酒驾", dishonesty: "失信",
+  };
+
   function eventBadges(event) {
     const badges = [];
     if (event.eval_status === "pending_review") badges.push('<span class="badge badge-pending">待复核</span>');
@@ -665,6 +685,14 @@
 
     const sb = event.score_breakdown || {};
     const sub = sb.subScores || {};
+    const floors = (sb.floors || []).map((code) => FLOOR_LABELS[code] || code);
+    const floorText = floors.length
+      ? floors.join(" / ")
+      : (sb.noNegativeFacts ? "未识别到负面事实，不适用保底" : "无");
+    const policySignals = (sb.policySignals || []).map((code) => SIGNAL_LABELS[code] || code);
+    const policyText = sb.policyOrigin
+      ? `政策判定：${sb.policyOrigin}${policySignals.length ? `（命中：${policySignals.join(" / ")}）` : ""}`
+      : "";
     const scoreHTML = event.level_score == null ? "" : `
       <details class="basis-box">
         <summary>评分明细（内部） · 总分 ${event.level_score}</summary>
@@ -676,7 +704,7 @@
           <div class="score-cell"><span>修正项</span><strong>${sub.modifier ?? "—"}</strong></div>
           <div class="score-cell"><span>保底后</span><strong>${sb.finalScore ?? event.level_score}</strong></div>
         </div>
-        <div style="margin-top:8px">保底项：${(sb.floors || []).length ? esc((sb.floors || []).join(" / ")) : "无"}；原始分 ${sb.rawTotal ?? "—"}。</div>
+        <div style="margin-top:8px">保底项：${esc(floorText)}；原始分 ${sb.rawTotal ?? "—"}${policyText ? `；${esc(policyText)}` : ""}。</div>
         ${factList(event.facts)}
       </details>`;
 
@@ -1166,6 +1194,7 @@
         ? `共 ${state.aiTasks.length} 项待处理（${eventTotal} 条事件）；按提交顺序处理，同一实体的剩余事件排到队尾`
         : "队列已清空";
       if (!state.aiTasks.length) {
+        $("#aiAllTasksPanel").classList.add("hidden");
         root.innerHTML = `<div class="list-empty">当前没有待处理任务。</div>`;
         return;
       }
@@ -1253,27 +1282,20 @@
       toast("当前没有待处理任务", "error");
       return;
     }
+    const bundle = await openAllTasksPanel({ silent: true });
+    if (!bundle) return;
     try {
-      const bundle = await fetchAllTasksBundle();
-      const text = bundle.prompt || "";
-      if (!text) {
-        toast("当前没有待处理任务", "error");
-        return;
-      }
-      await navigator.clipboard.writeText(text);
-      const extra = bundle.remaining_tasks
-        ? `；另有 ${bundle.remaining_tasks} 项任务将在下一轮处理`
-        : "";
+      await navigator.clipboard.writeText(bundle.prompt || "");
+      const extraParts = [];
+      if (bundle.remaining_tasks) extraParts.push(`${bundle.remaining_tasks} 项任务`);
+      if (bundle.remaining_events) extraParts.push(`${bundle.remaining_events} 条事件`);
+      const extra = extraParts.length ? `；另有 ${extraParts.join(" / ")}将在下一批处理` : "";
       toast(
         `已复制总指令：${bundle.task_count} 项任务 / ${bundle.event_count} 条事件${extra}`,
         "ok",
       );
     } catch (err) {
-      if (err.authRequired) {
-        toast("需要管理员令牌才能读取队列", "error");
-      } else {
-        toast(`生成总指令失败：${err.message}`, "error");
-      }
+      toast("复制失败，请在面板中手动复制第 1 步内容", "error");
     }
   }
 
@@ -1312,37 +1334,43 @@
     }
   }
 
-  async function openAllTasksModal() {
+  async function openAllTasksPanel(options = {}) {
     if (!state.aiTasks.length) {
       toast("当前没有待处理任务", "error");
-      return;
+      return null;
     }
     let bundle;
     try {
       bundle = await fetchAllTasksBundle();
     } catch (err) {
       toast(err.authRequired ? "需要管理员令牌才能读取队列" : `生成总指令失败：${err.message}`, "error");
-      return;
+      return null;
     }
     state.allTasksBundle = bundle;
     $("#allTasksPrompt").value = bundle.prompt || "";
     const caps = `单次上限 ${bundle.max_events} 条事件 / ${bundle.max_tasks} 项任务`;
-    $("#allTasksMeta").textContent =
+    $("#aiAllTasksMeta").textContent =
       `本次合并 ${bundle.task_count} 项任务 / ${bundle.event_count} 条事件` +
       (bundle.entity_names && bundle.entity_names.length ? `，涉及实体：${bundle.entity_names.join("、")}` : "");
-    $("#allTasksInfo").textContent = bundle.remaining_tasks
-      ? `已按提交顺序选取前 ${bundle.task_count} 项任务（${caps}）；剩余 ${bundle.remaining_tasks} 项任务将在本轮回填后进入下一轮。`
+    $("#allTasksInfo").textContent = (bundle.remaining_tasks || bundle.remaining_events)
+      ? `本批 ${bundle.event_count} 条事件（${caps}）` +
+        (bundle.remaining_tasks ? `；剩余 ${bundle.remaining_tasks} 项任务` : "") +
+        (bundle.remaining_events ? `；剩余 ${bundle.remaining_events} 条事件` : "") +
+        "，将在本轮回填后进入下一批。"
       : `已包含全部待处理任务（${caps}）。`;
     const draft = loadAllTasksDraft();
     $("#allTasksOutput").value =
       draft.output && (draft.event_ids || []).join(",") === (bundle.event_ids || []).join(",")
         ? draft.output
         : "";
-    $("#allTasksModal").classList.remove("hidden");
+    const panel = $("#aiAllTasksPanel");
+    panel.classList.remove("hidden");
+    panel.scrollIntoView({ behavior: "smooth", block: "start" });
+    return bundle;
   }
 
-  function closeAllTasksModal() {
-    $("#allTasksModal").classList.add("hidden");
+  function closeAllTasksPanel() {
+    $("#aiAllTasksPanel").classList.add("hidden");
   }
 
   async function copyAllPrompt() {
@@ -1405,7 +1433,7 @@
       hideLoading();
       clearAllTasksDraft();
       $("#allTasksOutput").value = "";
-      closeAllTasksModal();
+      closeAllTasksPanel();
       await Promise.all([loadAiTasks(), loadEntities(), loadDashboard()]);
       if (state.entityId) await loadDetail(state.entityId);
       const applied = (result.applied_event_ids || []).length;
@@ -1569,7 +1597,7 @@
     $("#openHotBtn").addEventListener("click", openHot);
     $("#openAiTasksBtn").addEventListener("click", openAiTasks);
     $("#refreshAiTasksBtn").addEventListener("click", loadAiTasks);
-    $("#openAllTasksBtn").addEventListener("click", openAllTasksModal);
+    $("#openAllTasksBtn").addEventListener("click", () => openAllTasksPanel());
     $("#copyAllAiTasksBtn").addEventListener("click", copyAllAiTasks);
     $("#openNextAiTaskBtn").addEventListener("click", openNextAiTask);
     $("#aiTokenBtn").addEventListener("click", setAdminToken);
@@ -1577,10 +1605,8 @@
     $("#pasteAllTasksBtn").addEventListener("click", pasteAllTasksOutput);
     $("#clearAllTasksBtn").addEventListener("click", clearAllTasksOutput);
     $("#submitAllTasksBtn").addEventListener("click", submitAllTasks);
+    $("#collapseAllTasksBtn").addEventListener("click", closeAllTasksPanel);
     $("#allTasksOutput").addEventListener("input", (e) => saveAllTasksDraft(e.target.value));
-    document.querySelectorAll("[data-close-all-tasks]").forEach((el) => {
-      el.addEventListener("click", closeAllTasksModal);
-    });
     document.querySelectorAll("[data-close-ai-tasks]").forEach((el) => {
       el.addEventListener("click", closeAiTasks);
     });
@@ -1800,7 +1826,7 @@
       closeInputDialog(null);
       closeHot();
       closeReview();
-      closeAllTasksModal();
+      closeAllTasksPanel();
       closeAdmin();
     });
   }

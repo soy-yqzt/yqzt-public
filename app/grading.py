@@ -15,7 +15,7 @@ from typing import Any
 from .config import LEVEL_LABELS
 from .textutil import detect_risk_signals
 
-RULE_VERSION = "3.2.0"
+RULE_VERSION = "3.3.0"
 
 # 合作风险“一票否决”类别：已定案即判红，不再按普通 A 级降为橙。
 VETO_SIGNALS = {
@@ -283,6 +283,36 @@ def _main_a_code(facts: dict[str, Any]) -> str | None:
     if not facts["A"]:
         return None
     return max(facts["A"], key=lambda x: x["score"])["code"]
+
+
+def _has_negative_facts(
+    facts: dict[str, Any], red_flags: list[dict[str, Any]] | None = None
+) -> bool:
+    """是否至少存在一条负面事实。
+
+    澄清/已证伪类（A7、B6）不计为负面；保底分与政策层只对负面事件生效。
+    """
+    if any(item["code"] != "A7" for item in facts["A"]):
+        return True
+    if any(item["code"] != "B6" for item in facts["B"]):
+        return True
+    return bool(red_flags if red_flags is not None else facts["red_flags"])
+
+
+def _raw_scores(facts: dict[str, Any]) -> dict[str, int]:
+    a_score = max([x["score"] for x in facts["A"]], default=0)
+    b_score = int(clamp(sum(x["score"] for x in facts["B"]), -10, 30))
+    c_score = max([x["score"] for x in facts["C"]], default=0)
+    d_score = int(clamp(sum(x["score"] for x in facts["D"]), -10, 10))
+    modifier = sum(x["score"] for x in facts["modifiers"])
+    return {
+        "A": a_score,
+        "B": b_score,
+        "C": c_score,
+        "D": d_score,
+        "modifier": modifier,
+        "rawTotal": int(round(a_score + b_score + c_score + d_score + modifier)),
+    }
 
 
 def _recovery_eligible_at(facts: dict[str, Any]) -> str | None:
@@ -568,6 +598,8 @@ def _policy_result(
     overseas_tax: bool = False,
 ) -> dict[str, Any]:
     score = {"red": 100, "orange": THRESHOLDS["orange"], "yellow": THRESHOLDS["yellow"], "blue": 0}[level]
+    raw = _raw_scores(facts)
+    policy_signals = sorted(k for k, v in signals.items() if v)
     basis_ok = True
     if level in {"red", "orange"}:
         basis_ok = has_valid_basis(facts["level_basis"], level)
@@ -598,8 +630,9 @@ def _policy_result(
         "scoreBreakdown": {
             "A": facts["A"], "B": facts["B"], "C": facts["C"], "D": facts["D"],
             "modifiers": facts["modifiers"], "floors": [],
-            "rawTotal": None, "finalScore": score,
-            "policySignals": sorted(k for k, v in signals.items() if v),
+            "rawTotal": raw["rawTotal"], "finalScore": score,
+            "subScores": {key: raw[key] for key in ("A", "B", "C", "D", "modifier")},
+            "policySignals": policy_signals,
             "policyOrigin": origin,
         },
         "matchedRules": matched,
@@ -667,20 +700,45 @@ def evaluate_level(
         signals.get("cleared") and not signals.get("conviction")
     ):
         red_flags = []
+    # 没有任何负面事实时，不得由传播热度/文本信号/保底分推出负面等级。
+    has_negative = _has_negative_facts(facts, raw_red_flags)
     # 已命中 R1/R6 的事实不允许被策略层降为橙（如涉性犯罪但标题未含定罪词）。
     policy_level = _cooperation_level(
         signals, veto=veto, overseas_tax=overseas_tax
-    ) if not red_flags else None
+    ) if not red_flags and has_negative else None
     if policy_level:
         return _policy_result(
             policy_level, facts, signals, "COOPERATION_TABLE",
             overseas_tax=overseas_tax,
         )
-    if raw_red_flags and not red_flags:
+    if raw_red_flags and not red_flags and has_negative:
         return _policy_result(
             "orange", facts, signals, "ADMIN_OR_POLITICAL",
             overseas_tax=overseas_tax,
         )
+    if not has_negative:
+        return {
+            "level": "blue",
+            "levelScore": 0,
+            "redFlag": None,
+            "tainted": False,
+            "taintedBasis": None,
+            "cleared": facts["cleared"],
+            "evalStatus": "effective",
+            "evidenceAt": _latest_evidence_date(facts),
+            "recoveryEligibleAt": None,
+            "scoreBreakdown": {
+                "A": facts["A"], "B": facts["B"], "C": facts["C"], "D": facts["D"],
+                "modifiers": facts["modifiers"], "floors": [],
+                "rawTotal": 0, "finalScore": 0,
+                "subScores": {"A": 0, "B": 0, "C": 0, "D": 0, "modifier": 0},
+                "noNegativeFacts": True,
+            },
+            "matchedRules": [x["code"] for x in facts["A"] + facts["B"] + facts["C"]],
+            "levelBasis": facts["level_basis"],
+            "clearedBasis": facts["cleared_basis"],
+            "ruleVersion": RULE_VERSION,
+        }
     tainted = judge_tainted(entity, facts)
     tainted_basis = _tainted_basis(facts, tainted)
     evidence_at = _latest_evidence_date(facts)
@@ -711,13 +769,8 @@ def evaluate_level(
         }
 
     # 2. 四维评分
-    a_score = max([x["score"] for x in facts["A"]], default=0)
-    b_raw = sum(x["score"] for x in facts["B"])
-    b_score = clamp(b_raw, -10, 30)
-    c_score = max([x["score"] for x in facts["C"]], default=0)
-    d_score = clamp(sum(x["score"] for x in facts["D"]), -10, 10)
-    modifier = sum(x["score"] for x in facts["modifiers"])
-    raw_total = int(round(a_score + b_score + c_score + d_score + modifier))
+    scores = _raw_scores(facts)
+    raw_total = scores["rawTotal"]
 
     # 已证伪/已澄清的事件不再适用保底分：保底代表“未澄清风险”，
     # 硬证据澄清后应允许回落到黄/蓝。
@@ -753,7 +806,7 @@ def evaluate_level(
             "floors": floor_codes,
             "rawTotal": raw_total,
             "finalScore": final_score,
-            "subScores": {"A": a_score, "B": b_score, "C": c_score, "D": d_score, "modifier": modifier},
+            "subScores": {key: scores[key] for key in ("A", "B", "C", "D", "modifier")},
         },
         "matchedRules": [x["code"] for x in facts["A"] + facts["B"] + facts["C"]],
         "levelBasis": facts["level_basis"],

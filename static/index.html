@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>舆情侦探 · 名人/IP 舆情定级</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3.3.0-20261223" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.3.1-20261223" />
 </head>
 <body>
   <header class="topbar">
@@ -177,37 +177,33 @@
         <button id="aiTokenBtn" class="btn btn-ghost" type="button">设置令牌</button>
         <span id="aiTaskHint" class="muted"></span>
       </div>
-      <div id="aiTaskList" class="ai-task-list"><div class="list-empty">暂无待处理任务</div></div>
-    </section>
-  </div>
-
-  <div id="allTasksModal" class="modal hidden" aria-hidden="true">
-    <div class="modal-backdrop" data-close-all-tasks></div>
-    <section class="modal-panel">
-      <div class="modal-head">
-        <div><h2>处理全部任务</h2><p id="allTasksMeta">合并队列任务，一次回填全部结果</p></div>
-        <button class="icon-btn" type="button" data-close-all-tasks>关闭</button>
-      </div>
-      <div class="modal-body">
-        <div class="admin-section">
-          <h3>第 1 步：复制总任务，粘贴到 TRAE 客户端</h3>
+      <div id="aiAllTasksPanel" class="ai-task-card ai-all-tasks-card hidden">
+        <div class="ai-task-head">
+          <div>
+            <strong>全部任务 · 一次回填</strong>
+            <span class="badge badge-pending" id="aiAllTasksBadge">合并回填</span>
+            <div class="muted" id="aiAllTasksMeta">合并队列中的全部待处理任务，一次提交所有结果</div>
+          </div>
+          <button class="btn btn-ghost" type="button" id="collapseAllTasksBtn">收起</button>
+        </div>
+        <div class="ai-task-editor">
+          <label>第 1 步：复制总任务，粘贴到 TRAE 客户端</label>
+          <textarea readonly id="allTasksPrompt"></textarea>
           <p class="muted" id="allTasksInfo"></p>
-          <textarea readonly id="allTasksPrompt" rows="8"></textarea>
-          <div class="modal-actions">
+          <div class="event-actions">
             <button id="copyAllPromptBtn" class="btn btn-primary" type="button">复制全部任务指令</button>
           </div>
-        </div>
-        <div class="admin-section">
-          <h3>第 2 步：把 TRAE 返回的 JSON 粘贴到这里</h3>
-          <textarea id="allTasksOutput" rows="10" placeholder='以事件ID为键的 JSON 对象，须覆盖本次合并的全部事件，例如 {"716":{"facts":[...]},"717":{...}}'></textarea>
-          <p class="muted">必须覆盖本次合并的全部事件ID；缺失或重复会被校验拦截。结果草稿自动保存在本机。</p>
-          <div class="modal-actions">
+          <label>第 2 步：把 TRAE 返回的 JSON 粘贴到这里</label>
+          <textarea id="allTasksOutput" placeholder='以事件ID为键的 JSON 对象，须覆盖本次合并的全部事件，例如 {"716":{"facts":[...]},"717":{...}}'></textarea>
+          <div class="ai-task-tip muted">必须覆盖本次合并的全部事件ID；缺失或重复会被校验拦截。结果草稿自动保存在本机。</div>
+          <div class="event-actions">
             <button id="submitAllTasksBtn" class="btn btn-primary" type="button">提交全部结果</button>
             <button id="pasteAllTasksBtn" class="btn btn-ghost" type="button">从剪贴板粘贴</button>
             <button id="clearAllTasksBtn" class="btn btn-ghost" type="button">清空</button>
           </div>
         </div>
       </div>
+      <div id="aiTaskList" class="ai-task-list"><div class="list-empty">暂无待处理任务</div></div>
     </section>
   </div>
 
@@ -335,6 +331,6 @@
   </div>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="/static/app.js?v=3.3.0-20261223"></script>
+  <script src="/static/app.js?v=3.3.1-20261223"></script>
 </body>
 </html>

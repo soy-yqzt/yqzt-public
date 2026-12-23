@@ -29,7 +29,7 @@ AI_BASE_URL = os.getenv("AI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
 AI_MODEL = os.getenv("AI_MODEL", "gpt-4o-mini")
 AI_PROVIDER_NAME = os.getenv("AI_PROVIDER_NAME", "OpenAI-compatible").strip()
 AI_TIMEOUT = float(os.getenv("AI_TIMEOUT", "45"))
-AI_MAX_EVENTS = int(os.getenv("AI_MAX_EVENTS", "6"))
+AI_MAX_EVENTS = int(os.getenv("AI_MAX_EVENTS", "24"))
 # api=后端直连 OpenAI 兼容接口；trae_agent=进入队列，由 TRAE 客户端处理；rule=纯规则
 AI_MODE = os.getenv("AI_MODE", "").strip().lower()
 if AI_MODE not in {"api", "trae_agent", "rule"}:

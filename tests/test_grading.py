@@ -592,5 +592,66 @@ class PlatformRuleTest(unittest.TestCase):
         self.assertNotIn("platformAdjustment", result)
 
 
+class NoNegativeFactsTest(unittest.TestCase):
+    """AI 判定无负面事实时，不得由文本信号/热度/保底推出橙色。"""
+
+    def test_no_facts_with_tax_basis_does_not_floor(self) -> None:
+        result = grading.evaluate_level(
+            {"name": "肖战", "market_scope": "domestic"},
+            facts(
+                A=[],
+                B=[],
+                C=[],
+                level_basis=[basis(title="肖战被实名举报税务问题")],
+                flags={"nationalHeat": True, "seriousAllegation": True},
+            ),
+        )
+        self.assertEqual(result["level"], "blue")
+        self.assertEqual(result["levelScore"], 0)
+        self.assertTrue(result["scoreBreakdown"].get("noNegativeFacts"))
+        self.assertEqual(result["scoreBreakdown"]["floors"], [])
+        self.assertEqual(result["scoreBreakdown"]["rawTotal"], 0)
+
+    def test_a7_only_is_not_negative(self) -> None:
+        result = grading.evaluate_level(
+            {"name": "张三"},
+            facts(
+                A=[{"code": "A7", "desc": "指控已证伪", "score": 0, "evidence": ["b1"]}],
+                flags={"nationalHeat": True, "unclarifiedRumor": True},
+                level_basis=[basis(title="澄清说明", type_="official_clear")],
+            ),
+        )
+        self.assertEqual(result["level"], "blue")
+        self.assertEqual(result["levelScore"], 0)
+
+    def test_floor_still_applies_to_negative_facts(self) -> None:
+        result = grading.evaluate_level(
+            {"name": "李四"},
+            facts(
+                A=[{"code": "A6", "desc": "一般争议", "score": 2, "evidence": ["b1"]}],
+                flags={"seriousAllegation": True},
+                level_basis=[basis(title="媒体质疑", type_="media")],
+            ),
+        )
+        self.assertEqual(result["levelScore"], 42)
+        self.assertEqual(result["scoreBreakdown"]["floors"], ["seriousAllegation"])
+
+    def test_policy_result_exposes_raw_scores_and_signals(self) -> None:
+        result = grading.evaluate_level(
+            {"name": "王五"},
+            facts(
+                A=[{"code": "A4", "desc": "涉税违规", "score": 12, "evidence": ["b1"]}],
+                level_basis=[basis(title="王五被实名举报偷税", type_="media")],
+            ),
+        )
+        self.assertEqual(result["level"], "orange")
+        breakdown = result["scoreBreakdown"]
+        self.assertEqual(breakdown["policyOrigin"], "COOPERATION_TABLE")
+        self.assertIn("tax", breakdown["policySignals"])
+        self.assertEqual(breakdown["subScores"]["A"], 12)
+        self.assertEqual(breakdown["rawTotal"], 12)
+        self.assertEqual(breakdown["finalScore"], grading.THRESHOLDS["orange"])
+
+
 if __name__ == "__main__":
     unittest.main()
