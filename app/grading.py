@@ -629,7 +629,8 @@ def _policy_result(
         "recoveryEligibleAt": _recovery_eligible_at(facts) if level != "red" else None,
         "scoreBreakdown": {
             "A": facts["A"], "B": facts["B"], "C": facts["C"], "D": facts["D"],
-            "modifiers": facts["modifiers"], "floors": [],
+            "modifiers": facts["modifiers"],
+            "floors": [f"policy:{origin}"] if level != "blue" else [],
             "rawTotal": raw["rawTotal"], "finalScore": score,
             "subScores": {key: raw[key] for key in ("A", "B", "C", "D", "modifier")},
             "policySignals": policy_signals,

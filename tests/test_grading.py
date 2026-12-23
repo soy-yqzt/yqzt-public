@@ -636,18 +636,37 @@ class NoNegativeFactsTest(unittest.TestCase):
         self.assertEqual(result["levelScore"], 42)
         self.assertEqual(result["scoreBreakdown"]["floors"], ["seriousAllegation"])
 
+    def test_unconfirmed_allegation_policy_is_explained(self) -> None:
+        result = grading.evaluate_level(
+            {"name": "肖战"},
+            facts(
+                A=[{"code": "A4", "desc": "网传被举报偷税", "score": 12, "evidence": ["b1"]}],
+                flags={"seriousAllegation": True, "unclarifiedRumor": True},
+                level_basis=[basis(title="肖战被实名举报税务问题", type_="media")],
+            ),
+        )
+        self.assertEqual(result["level"], "orange")
+        self.assertEqual(result["levelScore"], 42)
+        breakdown = result["scoreBreakdown"]
+        self.assertEqual(breakdown["policyOrigin"], "COOPERATION_TABLE")
+        self.assertIn("tax", breakdown["policySignals"])
+        # 政策层抬到 42 时必须展示保底来源，避免“无保底项却 42 分”。
+        self.assertEqual(breakdown["floors"], ["policy:COOPERATION_TABLE"])
+        self.assertEqual(breakdown["rawTotal"], 12)
+        self.assertEqual(breakdown["subScores"]["A"], 12)
+
     def test_policy_result_exposes_raw_scores_and_signals(self) -> None:
         result = grading.evaluate_level(
             {"name": "王五"},
             facts(
-                A=[{"code": "A4", "desc": "涉税违规", "score": 12, "evidence": ["b1"]}],
-                level_basis=[basis(title="王五被实名举报偷税", type_="media")],
+                A=[{"code": "A4", "desc": "虚假宣传", "score": 12, "evidence": ["b1"]}],
+                level_basis=[basis(title="王五虚假宣传被行政处罚")],
             ),
         )
         self.assertEqual(result["level"], "orange")
         breakdown = result["scoreBreakdown"]
         self.assertEqual(breakdown["policyOrigin"], "COOPERATION_TABLE")
-        self.assertIn("tax", breakdown["policySignals"])
+        self.assertIn("business", breakdown["policySignals"])
         self.assertEqual(breakdown["subScores"]["A"], 12)
         self.assertEqual(breakdown["rawTotal"], 12)
         self.assertEqual(breakdown["finalScore"], grading.THRESHOLDS["orange"])

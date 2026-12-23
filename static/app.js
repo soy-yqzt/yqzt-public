@@ -80,6 +80,8 @@
     officialAcademic: "官方学术认定（保底 42）",
     unclarifiedRumor: "未澄清谣言（保底 20）",
     officialAction: "官方处置（保底 42）",
+    "policy:COOPERATION_TABLE": "政策核查表（合作风险）",
+    "policy:ADMIN_OR_POLITICAL": "政策核查表（行政处罚/政治类）",
   };
   const SIGNAL_LABELS = {
     tax: "涉税指控", tax_confirmed: "税务已定案",
