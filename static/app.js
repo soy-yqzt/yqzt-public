@@ -1284,7 +1284,7 @@
       toast("当前没有待处理任务", "error");
       return;
     }
-    const bundle = await openAllTasksPanel({ silent: true });
+    const bundle = await openAllTasksPanel();
     if (!bundle) return;
     try {
       await navigator.clipboard.writeText(bundle.prompt || "");
@@ -1336,15 +1336,26 @@
     }
   }
 
-  async function openAllTasksPanel(options = {}) {
+  async function openAllTasksPanel() {
     if (!state.aiTasks.length) {
       toast("当前没有待处理任务", "error");
       return null;
     }
+    // 先展开面板再生成，避免点击后等待接口造成“没反应”的错觉。
+    const panel = $("#aiAllTasksPanel");
+    panel.classList.remove("hidden");
+    $("#allTasksPrompt").value = "";
+    $("#aiAllTasksMeta").textContent = "正在合并队列任务…";
+    $("#allTasksInfo").textContent = "正在生成总指令，请稍候…";
+    panel.scrollIntoView({ behavior: "smooth", block: "start" });
     let bundle;
     try {
       bundle = await fetchAllTasksBundle();
     } catch (err) {
+      $("#aiAllTasksMeta").textContent = "生成失败";
+      $("#allTasksInfo").textContent = err.authRequired
+        ? "需要管理员令牌才能读取队列，请先点击“设置令牌”。"
+        : `生成总指令失败：${err.message}`;
       toast(err.authRequired ? "需要管理员令牌才能读取队列" : `生成总指令失败：${err.message}`, "error");
       return null;
     }
@@ -1365,9 +1376,6 @@
       draft.output && (draft.event_ids || []).join(",") === (bundle.event_ids || []).join(",")
         ? draft.output
         : "";
-    const panel = $("#aiAllTasksPanel");
-    panel.classList.remove("hidden");
-    panel.scrollIntoView({ behavior: "smooth", block: "start" });
     return bundle;
   }
 
