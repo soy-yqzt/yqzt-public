@@ -93,6 +93,27 @@
     el._timer = setTimeout(() => { el.className = "toast"; }, 4200);
   }
 
+  function formatApiDetail(detail, status) {
+    // FastAPI 校验错误 detail 是对象数组，直接放进 Error 会显示 [object Object]。
+    if (typeof detail === "string" && detail) return detail;
+    if (Array.isArray(detail)) {
+      const parts = detail.map((item) => {
+        if (typeof item === "string") return item;
+        if (!item || typeof item !== "object") return String(item);
+        const loc = Array.isArray(item.loc)
+          ? item.loc.filter((part) => part !== "body").join(".")
+          : "";
+        const msg = item.msg || item.message || JSON.stringify(item);
+        return loc ? `${loc}：${msg}` : msg;
+      }).filter(Boolean);
+      if (parts.length) return parts.join("；");
+    }
+    if (detail && typeof detail === "object") {
+      return detail.message || detail.msg || JSON.stringify(detail);
+    }
+    return `请求失败（HTTP ${status}）`;
+  }
+
   async function api(path, options = {}, retried = false) {
     const headers = Object.assign({ "Content-Type": "application/json" }, options.headers || {});
     if (state.token) headers["X-Admin-Token"] = state.token;
@@ -105,7 +126,7 @@
       throw new Error("需要管理员令牌，请在右上角设置后重试");
     }
     if (!response.ok) {
-      throw new Error(data.detail || `请求失败（HTTP ${response.status}）`);
+      throw new Error(formatApiDetail(data.detail, response.status));
     }
     return data;
   }

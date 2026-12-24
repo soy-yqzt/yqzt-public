@@ -81,6 +81,33 @@ def test_save_settings_masks_key_and_applies(client):
     assert config.AI_ENABLED is False
 
 
+def test_save_settings_accepts_max_events_24(client):
+    """管理后台表单默认 24 条，不能被 Pydantic 的 le=20 拦截成 422。"""
+    response = client.put(
+        "/api/admin/ai/settings",
+        headers=HEADERS,
+        json={
+            "mode": "api",
+            "provider_name": "DeepSeek",
+            "base_url": "https://api.deepseek.com/v1",
+            "model": "deepseek-chat",
+            "api_key": "sk-test",
+            "timeout": 60,
+            "max_events": 24,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["max_events"] == 24
+    assert config.AI_MAX_EVENTS == 24
+
+    response = client.put(
+        "/api/admin/ai/settings",
+        headers=HEADERS,
+        json={"mode": "rule", "max_events": 25},
+    )
+    assert response.status_code == 422
+
+
 def test_api_mode_validates_required_fields(client):
     response = client.put(
         "/api/admin/ai/settings",

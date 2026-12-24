@@ -31,7 +31,7 @@ async def lifespan(app: FastAPI):
         await services.stop_hot_scheduler()
 
 
-app = FastAPI(title="舆情侦探", version="3.3.4", lifespan=lifespan)
+app = FastAPI(title="舆情侦探", version="3.3.5", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(config.STATIC_DIR)), name="static")
 
 
@@ -78,7 +78,7 @@ class AiSettingsRequest(BaseModel):
     api_key: str = Field(default="", max_length=500)
     clear_api_key: bool = False
     timeout: float | None = Field(default=None, ge=5, le=180)
-    max_events: int | None = Field(default=None, ge=1, le=20)
+    max_events: int | None = Field(default=None, ge=1, le=24)
 
 
 class AiTestRequest(BaseModel):
@@ -211,7 +211,7 @@ async def health():
     return {
         "ok": True,
         "service": "舆情侦探",
-        "version": "3.3.4",
+        "version": "3.3.5",
         "ruleVersion": grading.RULE_VERSION,
         "ai": ai.status(),
         "sources": [
