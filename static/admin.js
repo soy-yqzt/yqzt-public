@@ -968,7 +968,7 @@
       $("#aiBaseUrl").value = data.base_url || "";
       $("#aiModel").value = data.model || "";
       $("#aiTimeout").value = data.timeout || 45;
-      $("#aiMaxEvents").value = data.max_events || 6;
+      $("#aiMaxEvents").value = data.max_events || 24;
       $("#aiApiKey").value = "";
       $("#aiApiKey").placeholder = data.has_api_key
         ? `已保存 ${data.api_key_masked}，留空不修改`
@@ -993,7 +993,7 @@
       api_key: $("#aiApiKey").value.trim(),
       clear_api_key: $("#aiClearKey").checked,
       timeout: Number($("#aiTimeout").value) || 45,
-      max_events: Number($("#aiMaxEvents").value) || 6,
+      max_events: Number($("#aiMaxEvents").value) || 24,
     };
   }
 

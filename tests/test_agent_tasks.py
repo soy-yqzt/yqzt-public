@@ -151,6 +151,23 @@ class ConsolidateTests(unittest.TestCase):
         self.assertEqual(len(meta["event_ids"]), ai.AGENT_BATCH_MAX_EVENTS)
         self.assertTrue(meta["batch"])
 
+    def test_entity_batch_keeps_24_even_if_api_max_events_is_6(self):
+        """按实体聚合的任务固定 24 条，不受管理后台 API max_events=6 影响。"""
+        original = config.AI_MAX_EVENTS
+        config.AI_MAX_EVENTS = 6
+        try:
+            entity_id = self._seed(15)
+            entity = services.get_entity(entity_id)
+            with db() as conn:
+                services._consolidate_agent_tasks(conn, entity)
+                row = conn.execute(
+                    "SELECT request_meta FROM ai_tasks WHERE status='pending_agent'"
+                ).fetchone()
+            meta = json.loads(row["request_meta"])
+            self.assertEqual(len(meta["event_ids"]), 15)
+        finally:
+            config.AI_MAX_EVENTS = original
+
     def test_single_event_tasks_are_merged_into_one_batch(self):
         entity_id = self._seed(8)
         entity = services.get_entity(entity_id)

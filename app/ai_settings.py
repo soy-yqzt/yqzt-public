@@ -69,9 +69,9 @@ def apply() -> None:
     except ValueError:
         config.AI_TIMEOUT = 45.0
     try:
-        config.AI_MAX_EVENTS = max(1, min(20, int(data.get("max_events") or 6)))
+        config.AI_MAX_EVENTS = max(1, min(24, int(data.get("max_events") or 24)))
     except ValueError:
-        config.AI_MAX_EVENTS = 6
+        config.AI_MAX_EVENTS = 24
     config.AI_ENABLED = mode in {"api", "trae_agent"}
 
 
@@ -87,7 +87,7 @@ def public_settings() -> dict[str, Any]:
         "base_url": data.get("base_url") or "",
         "model": data.get("model") or "",
         "timeout": float(data.get("timeout") or 45),
-        "max_events": int(data.get("max_events") or 6),
+        "max_events": int(data.get("max_events") or 24),
         "has_api_key": bool(key),
         "api_key_masked": _mask(key),
         "enabled": mode in {"api", "trae_agent"},
@@ -131,7 +131,7 @@ def save_settings(payload: dict[str, Any]) -> dict[str, Any]:
         "model": model or merged.get("model", ""),
         "api_key": api_key,
         "timeout": str(max(5.0, min(180.0, float(timeout if timeout is not None else merged.get("timeout", 45))))),
-        "max_events": str(max(1, min(20, int(max_events if max_events is not None else merged.get("max_events", 6))))),
+        "max_events": str(max(1, min(24, int(max_events if max_events is not None else merged.get("max_events", 24))))),
     }
     with db() as conn:
         for key, value in updates.items():

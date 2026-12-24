@@ -25,8 +25,9 @@ from . import config
 from .textutil import clean_text, parse_date
 
 AGENT_PROMPT_VERSION = "3.4.2"
-# 单个任务最多合并的事件数：与“处理全部任务”保持一致，单次上限 24 条。
-AGENT_BATCH_MAX_EVENTS = max(1, min(24, int(config.AI_MAX_EVENTS or 24)))
+# TRAE 单任务最多合并的事件数：固定 24 条，不受 API 模式 max_events 配置影响，
+# 避免管理后台的 max_events=6 把按实体聚合的任务重新切碎。
+AGENT_BATCH_MAX_EVENTS = 24
 
 SYSTEM_PROMPT = """你是一名严谨的名人舆情定级事实抽取器，服务于互联网电视内容风控。
 你的任务：从给定材料中抽取“事件事实、红标候选、定级依据”，不要给出最终等级。
