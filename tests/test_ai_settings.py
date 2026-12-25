@@ -82,7 +82,7 @@ def test_save_settings_masks_key_and_applies(client):
 
 
 def test_save_settings_accepts_max_events_24(client):
-    """管理后台表单默认 24 条，不能被 Pydantic 的 le=20 拦截成 422。"""
+    """管理后台保存 24 条上限时不能被 Pydantic 的 le=20 拦截成 422。"""
     response = client.put(
         "/api/admin/ai/settings",
         headers=HEADERS,
@@ -106,6 +106,60 @@ def test_save_settings_accepts_max_events_24(client):
         json={"mode": "rule", "max_events": 25},
     )
     assert response.status_code == 422
+
+
+def test_save_settings_reconsolidates_pending_tasks(client):
+    """队列模式下保存单次上限后，已生成的待处理任务立即按新上限重排。"""
+    from app import services
+    from app.db import db, now_iso
+
+    with db() as conn:
+        now = now_iso()
+        conn.execute(
+            """INSERT INTO entities
+            (name, category, aliases, market_scope, status, overall_level,
+             eval_status, created_at, updated_at)
+            VALUES ('重排实体','celebrity','[]','domestic','active','blue','effective',?,?)""",
+            (now, now),
+        )
+        entity_id = conn.execute(
+            "SELECT id FROM entities WHERE name='重排实体'"
+        ).fetchone()["id"]
+        for index in range(12):
+            event_id = conn.execute(
+                """INSERT INTO events
+                (entity_id, fingerprint, title, occurred_at, first_seen_at,
+                 last_seen_at, created_at, updated_at, ai_status)
+                VALUES (?,?,?,?,?,?,?,?,'pending_agent')""",
+                (entity_id, f"re-{index}", f"事件{index}", "2026-12-25",
+                 now, now, now, now),
+            ).lastrowid
+            conn.execute(
+                """INSERT INTO documents
+                (event_id, entity_id, title, url, source, authority,
+                 published_at, fetched_at, snippet)
+                VALUES (?,?,?,?,?,?,?,?,?)""",
+                (event_id, entity_id, f"事件{index}", f"https://e.com/{index}",
+                 "测试", 50, "2026-12-25", now, "snippet"),
+            )
+
+    # 先生成 24 条上限的旧任务
+    config.AI_MODE = "trae_agent"
+    config.AI_MAX_EVENTS = 24
+    assert services.consolidate_pending_agent_tasks() == 1
+    tasks = services.list_ai_tasks("pending_agent")
+    assert tasks[0]["event_count"] == 12
+
+    response = client.put(
+        "/api/admin/ai/settings",
+        headers=HEADERS,
+        json={"mode": "trae_agent", "max_events": 5, "timeout": 45},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["reconsolidated"] == 1
+    tasks = services.list_ai_tasks("pending_agent")
+    assert tasks[0]["event_count"] == 5
+    assert tasks[0]["pending_events"] == 12
 
 
 def test_api_mode_validates_required_fields(client):

@@ -25,9 +25,79 @@ from . import config
 from .textutil import clean_text, parse_date
 
 AGENT_PROMPT_VERSION = "3.4.2"
-# TRAE 单任务最多合并的事件数：固定 24 条，不受 API 模式 max_events 配置影响，
-# 避免管理后台的 max_events=6 把按实体聚合的任务重新切碎。
-AGENT_BATCH_MAX_EVENTS = 24
+
+
+def agent_batch_limit() -> int:
+    """TRAE 队列单任务事件上限：与后台“单次最多分析事件数”共用。"""
+    return max(1, min(24, int(config.AI_MAX_EVENTS or 8)))
+
+
+def _event_section(
+    entity: dict[str, Any],
+    event: dict[str, Any],
+    docs: list[dict[str, Any]],
+    index: int,
+) -> str:
+    context_template = USER_TEMPLATE.split("请严格输出以下 JSON：", 1)[0]
+    fields = dict(
+        name=entity.get("name") or "",
+        category=entity.get("category") or "celebrity",
+        market_scope=entity.get("market_scope") or "domestic",
+        title=event.get("title") or "",
+        summary=clean_text(event.get("summary"))[:800],
+        materials=_materials(docs),
+    )
+    return (
+        f"===== 事件 {index} / event_id={event.get('id')} =====\n"
+        + context_template.format(**fields).strip()
+    )
+
+
+def fit_batch_items(
+    entity: dict[str, Any],
+    items: list[tuple[dict[str, Any], list[dict[str, Any]]]],
+    limit: int | None = None,
+    budget: int | None = None,
+) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    """按事件数与提示词长度双重预算裁剪任务，避免 TRAE 输入超限。
+
+    至少保留 1 个事件；单个事件本身超长时也保留，交由模型处理。
+    """
+    limit = agent_batch_limit() if limit is None else limit
+    budget = config.AI_AGENT_PROMPT_BUDGET if budget is None else budget
+    selected: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    # 预留 system 提示词、输出骨架与字段规则等固定开销，避免合并后超预算。
+    used = len(SYSTEM_PROMPT) + 3500
+    for index, (event, docs) in enumerate(items[:limit], start=1):
+        section = _event_section(entity, event, docs, index)
+        if selected and used + len(section) + 2 > budget:
+            break
+        selected.append((event, docs))
+        used += len(section) + 2
+    return selected
+
+
+def fit_multi_entity_groups(
+    groups: list[tuple[dict[str, Any], list[tuple[dict[str, Any], list[dict[str, Any]]]]]],
+    budget: int | None = None,
+) -> list[tuple[dict[str, Any], list[tuple[dict[str, Any], list[dict[str, Any]]]]]]:
+    """按提示词字符预算裁剪“处理全部任务”的事件，每个实体至少保留 1 条。"""
+    budget = config.AI_AGENT_PROMPT_BUDGET if budget is None else budget
+    used = len(SYSTEM_PROMPT) + 3500
+    fitted = []
+    for entity, items in groups:
+        if fitted and used >= budget:
+            break
+        kept = []
+        for event, docs in items:
+            section = _event_section(entity, event, docs, len(kept) + 1)
+            if kept and used + len(section) + 2 > budget:
+                break
+            kept.append((event, docs))
+            used += len(section) + 2
+        if kept:
+            fitted.append((entity, kept))
+    return fitted
 
 SYSTEM_PROMPT = """你是一名严谨的名人舆情定级事实抽取器，服务于互联网电视内容风控。
 你的任务：从给定材料中抽取“事件事实、红标候选、定级依据”，不要给出最终等级。
@@ -515,21 +585,10 @@ def build_batch_task(
     items: list[tuple[dict[str, Any], list[dict[str, Any]]]],
 ) -> dict[str, Any]:
     """把同一实体的多个事件合并为一个任务，一次返回所有事件的抽取结果。"""
-    context_template = USER_TEMPLATE.split("请严格输出以下 JSON：", 1)[0]
-    sections = []
-    for index, (event, docs) in enumerate(items, start=1):
-        fields = dict(
-            name=entity.get("name") or "",
-            category=entity.get("category") or "celebrity",
-            market_scope=entity.get("market_scope") or "domestic",
-            title=event.get("title") or "",
-            summary=clean_text(event.get("summary"))[:800],
-            materials=_materials(docs),
-        )
-        sections.append(
-            f"===== 事件 {index} / event_id={event.get('id')} =====\n"
-            + context_template.format(**fields).strip()
-        )
+    sections = [
+        _event_section(entity, event, docs, index)
+        for index, (event, docs) in enumerate(items, start=1)
+    ]
     empty_event = {
         "facts": [],
         "red_flags": [],

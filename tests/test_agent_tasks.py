@@ -97,10 +97,15 @@ class ConsolidateTests(unittest.TestCase):
         db_module.DB_PATH = Path(self.tmp.name) / "test.db"
         init_db()
         self.original_mode = config.AI_MODE
+        self.original_max_events = config.AI_MAX_EVENTS
+        self.original_budget = config.AI_AGENT_PROMPT_BUDGET
         config.AI_MODE = "trae_agent"
+        config.AI_MAX_EVENTS = 8
 
     def tearDown(self):
         config.AI_MODE = self.original_mode
+        config.AI_MAX_EVENTS = self.original_max_events
+        config.AI_AGENT_PROMPT_BUDGET = self.original_budget
         db_module.DB_PATH = self.original_path
         self.tmp.cleanup()
 
@@ -137,7 +142,8 @@ class ConsolidateTests(unittest.TestCase):
                 )
         return entity_id
 
-    def test_batch_is_capped(self):
+    def test_batch_is_capped_by_configured_max_events(self):
+        config.AI_MAX_EVENTS = 24
         entity_id = self._seed(30)
         entity = services.get_entity(entity_id)
         with db() as conn:
@@ -148,25 +154,59 @@ class ConsolidateTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         meta = json.loads(rows[0]["request_meta"])
         self.assertEqual(len(meta["event_ids"]), 24)
-        self.assertEqual(len(meta["event_ids"]), ai.AGENT_BATCH_MAX_EVENTS)
+        self.assertEqual(len(meta["event_ids"]), ai.agent_batch_limit())
         self.assertTrue(meta["batch"])
 
-    def test_entity_batch_keeps_24_even_if_api_max_events_is_6(self):
-        """按实体聚合的任务固定 24 条，不受管理后台 API max_events=6 影响。"""
-        original = config.AI_MAX_EVENTS
+    def test_entity_batch_follows_admin_max_events(self):
+        """后台“单次最多分析事件数”直接决定队列单任务事件数。"""
         config.AI_MAX_EVENTS = 6
-        try:
-            entity_id = self._seed(15)
-            entity = services.get_entity(entity_id)
-            with db() as conn:
-                services._consolidate_agent_tasks(conn, entity)
-                row = conn.execute(
-                    "SELECT request_meta FROM ai_tasks WHERE status='pending_agent'"
-                ).fetchone()
-            meta = json.loads(row["request_meta"])
-            self.assertEqual(len(meta["event_ids"]), 15)
-        finally:
-            config.AI_MAX_EVENTS = original
+        entity_id = self._seed(15)
+        entity = services.get_entity(entity_id)
+        with db() as conn:
+            services._consolidate_agent_tasks(conn, entity)
+            row = conn.execute(
+                "SELECT request_meta FROM ai_tasks WHERE status='pending_agent'"
+            ).fetchone()
+        meta = json.loads(row["request_meta"])
+        self.assertEqual(len(meta["event_ids"]), 6)
+        self.assertIn("6 个事件", meta["user"])
+
+    def test_existing_task_rebuilt_after_limit_lowered(self):
+        """已生成的任务在保存新上限后立即按新上限重排。"""
+        config.AI_MAX_EVENTS = 24
+        entity_id = self._seed(30)
+        entity = services.get_entity(entity_id)
+        with db() as conn:
+            services._consolidate_agent_tasks(conn, entity)
+            before = conn.execute(
+                "SELECT request_meta FROM ai_tasks WHERE status='pending_agent'"
+            ).fetchone()
+        self.assertEqual(len(json.loads(before["request_meta"])["event_ids"]), 24)
+        config.AI_MAX_EVENTS = 8
+        changed = services.consolidate_pending_agent_tasks()
+        self.assertEqual(changed, 1)
+        with db() as conn:
+            after = conn.execute(
+                "SELECT request_meta FROM ai_tasks WHERE status='pending_agent'"
+            ).fetchall()
+        self.assertEqual(len(after), 1)
+        self.assertEqual(len(json.loads(after[0]["request_meta"])["event_ids"]), 8)
+
+    def test_prompt_budget_reduces_events_per_task(self):
+        """提示词超预算时自动减少本批事件数，避免 TRAE 输入超限。"""
+        config.AI_MAX_EVENTS = 24
+        config.AI_AGENT_PROMPT_BUDGET = 4000
+        entity_id = self._seed(20)
+        entity = services.get_entity(entity_id)
+        with db() as conn:
+            services._consolidate_agent_tasks(conn, entity)
+            row = conn.execute(
+                "SELECT request_meta FROM ai_tasks WHERE status='pending_agent'"
+            ).fetchone()
+        meta = json.loads(row["request_meta"])
+        self.assertLess(len(meta["event_ids"]), 20)
+        self.assertGreaterEqual(len(meta["event_ids"]), 1)
+        self.assertLessEqual(len(meta["system"]) + len(meta["user"]), 4000)
 
     def test_single_event_tasks_are_merged_into_one_batch(self):
         entity_id = self._seed(8)
@@ -431,10 +471,10 @@ class ConsolidateTests(unittest.TestCase):
             services._consolidate_agent_tasks(conn, entity)
         tasks = services.list_ai_tasks("pending_agent")
         self.assertEqual(len(tasks), 1)
-        self.assertEqual(tasks[0]["event_count"], ai.AGENT_BATCH_MAX_EVENTS)
+        self.assertEqual(tasks[0]["event_count"], ai.agent_batch_limit())
         self.assertEqual(tasks[0]["pending_events"], 30)
         self.assertEqual(
-            tasks[0]["remaining_events"], 30 - ai.AGENT_BATCH_MAX_EVENTS
+            tasks[0]["remaining_events"], 30 - ai.agent_batch_limit()
         )
 
 

@@ -97,6 +97,15 @@ class AllTasksBundleTest(unittest.TestCase):
         self.assertEqual(bundle["event_count"], 2)
         self.assertEqual(bundle["remaining_tasks"], 1)
 
+    def test_bundle_respects_prompt_budget(self):
+        self._seed()
+        with mock.patch.object(config, "AI_AGENT_PROMPT_BUDGET", 3000):
+            bundle = services.build_all_tasks_bundle()
+        # 字符预算不足时每个实体只保留 1 条事件，剩余任务留在队列。
+        self.assertEqual(bundle["event_count"], 1)
+        self.assertEqual(bundle["remaining_tasks"], 1)
+        self.assertEqual(bundle["remaining_events"], 4)
+
     def test_submit_batch_applies_all_and_clears_queue(self):
         self._seed()
         bundle = services.build_all_tasks_bundle()

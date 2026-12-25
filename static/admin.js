@@ -989,7 +989,7 @@
       $("#aiBaseUrl").value = data.base_url || "";
       $("#aiModel").value = data.model || "";
       $("#aiTimeout").value = data.timeout || 45;
-      $("#aiMaxEvents").value = data.max_events || 24;
+      $("#aiMaxEvents").value = data.max_events || 8;
       $("#aiApiKey").value = "";
       $("#aiApiKey").placeholder = data.has_api_key
         ? `已保存 ${data.api_key_masked}，留空不修改`
@@ -1014,17 +1014,22 @@
       api_key: $("#aiApiKey").value.trim(),
       clear_api_key: $("#aiClearKey").checked,
       timeout: Number($("#aiTimeout").value) || 45,
-      max_events: Number($("#aiMaxEvents").value) || 24,
+      max_events: Number($("#aiMaxEvents").value) || 8,
     };
   }
 
   async function saveAiConfig() {
     try {
-      await api("/api/admin/ai/settings", {
+      const data = await api("/api/admin/ai/settings", {
         method: "PUT",
         body: JSON.stringify(aiConfigPayload()),
       });
-      toast("AI 配置已保存并生效");
+      const reconsolidated = Number(data && data.reconsolidated) || 0;
+      toast(
+        reconsolidated > 0
+          ? `AI 配置已保存并生效，已按新上限重排 ${reconsolidated} 个实体的待处理任务`
+          : "AI 配置已保存并生效",
+      );
       await loadAiConfig();
     } catch (err) {
       toast(err.message, "error");

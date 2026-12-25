@@ -1033,18 +1033,21 @@ async def _analyze_event(
 def _consolidate_agent_tasks(
     conn: sqlite3.Connection,
     entity: dict[str, Any],
-) -> None:
+) -> bool:
     """把同一实体待处理事件整理为 TRAE Agent 任务。
 
     规则：
-    - 一个任务只包含一个实体，最多 ai.AGENT_BATCH_MAX_EVENTS 条事件；
+    - 一个任务只包含一个实体，最多 ai.agent_batch_limit() 条事件，
+      同时受 AI_AGENT_PROMPT_BUDGET 提示词长度预算约束；
     - 同一实体最多保留一个 pending 任务，避免每次收录都生成大量单事件任务；
     - 任务与当前批次（按事件ID排序的前 N 条）完全一致时不重建，
       避免冲掉用户已复制的提示词；
     - 超出的部分继续保留 pending 状态，当前任务提交后自动生成下一批。
+
+    返回本实体队列是否有变化（重建 / 删除任务），便于统计重排结果。
     """
     if config.AI_MODE != "trae_agent":
-        return
+        return False
     entity_id = int(entity["id"])
     pending_ids = [
         int(row["id"])
@@ -1053,22 +1056,35 @@ def _consolidate_agent_tasks(
             (entity_id,),
         ).fetchall()
     ]
+    if not pending_ids:
+        removed = conn.execute(
+            """DELETE FROM ai_tasks
+            WHERE entity_id=? AND capability='AI-06' AND status='pending_agent'""",
+            (entity_id,),
+        ).rowcount
+        return bool(removed)
+    limit = ai.agent_batch_limit()
+    items: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    for event_id in pending_ids[:limit]:
+        event = _event_dict(
+            conn.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
+        )
+        docs = _event_documents(conn, event_id)
+        if event and docs:
+            items.append((event, docs))
+    if not items:
+        return False
+    # 事件数 + 提示词字符数双重裁剪，避免整批复制到 TRAE 时输入超限。
+    items = ai.fit_batch_items(entity, items, limit=limit)
+    chunk = [int(event["id"]) for event, _ in items]
     rows = conn.execute(
         """SELECT id, event_id, request_meta FROM ai_tasks
         WHERE entity_id=? AND capability='AI-06' AND status='pending_agent'
         ORDER BY id""",
         (entity_id,),
     ).fetchall()
-    if not pending_ids:
-        conn.execute(
-            """DELETE FROM ai_tasks
-            WHERE entity_id=? AND capability='AI-06' AND status='pending_agent'""",
-            (entity_id,),
-        )
-        return
-    limit = ai.AGENT_BATCH_MAX_EVENTS
-    chunk = pending_ids[:limit]
     kept = False
+    rebuilt = False
     for row in rows:
         meta = pj(row["request_meta"], {})
         ids: list[int] = []
@@ -1085,18 +1101,9 @@ def _consolidate_agent_tasks(
             kept = True
             continue
         conn.execute("DELETE FROM ai_tasks WHERE id=?", (row["id"],))
+        rebuilt = True
     if kept:
-        return
-    items: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
-    for event_id in chunk:
-        event = _event_dict(
-            conn.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
-        )
-        docs = _event_documents(conn, event_id)
-        if event and docs:
-            items.append((event, docs))
-    if not items or len(items) != len(chunk):
-        return
+        return rebuilt
     if len(items) == 1:
         event, docs = items[0]
         task = ai.build_task(entity, event, docs)
@@ -1123,10 +1130,11 @@ def _consolidate_agent_tasks(
         response_json=None,
         error="已加入 TRAE Agent 队列，等待客户端处理",
     )
+    return True
 
 
 def consolidate_pending_agent_tasks() -> int:
-    """启动时整理队列：补齐漏建的任务，拆分超长任务。"""
+    """整理队列：补齐漏建的任务，按最新上限/字符预算重排已有任务。"""
     if config.AI_MODE != "trae_agent":
         return 0
     with db() as conn:
@@ -1149,18 +1157,7 @@ def consolidate_pending_agent_tasks() -> int:
             )
             if not entity:
                 continue
-            before = conn.execute(
-                """SELECT COUNT(*) c FROM ai_tasks
-                WHERE entity_id=? AND status='pending_agent'""",
-                (entity_id,),
-            ).fetchone()["c"]
-            _consolidate_agent_tasks(conn, entity)
-            after = conn.execute(
-                """SELECT COUNT(*) c FROM ai_tasks
-                WHERE entity_id=? AND status='pending_agent'""",
-                (entity_id,),
-            ).fetchone()["c"]
-            if after != before:
+            if _consolidate_agent_tasks(conn, entity):
                 changed += 1
     return changed
 
@@ -3403,9 +3400,10 @@ def build_all_tasks_bundle() -> dict[str, Any]:
     """构造“处理全部任务”总指令：合并多个实体的待处理任务，一次回填。
 
     上限：AI_ALL_TASKS_MAX_EVENTS 条事件 / AI_ALL_TASKS_MAX_TASKS 项任务，
-    超出部分保留在队列中，本轮回填后继续下一轮；事件ID全局唯一，
-    返回 JSON 以事件ID为键即可准确对账。
+    且不超过队列单任务上限；超出部分保留在队列中，本轮回填后继续下一轮；
+    事件ID全局唯一，返回 JSON 以事件ID为键即可准确对账。
     """
+    event_cap = min(config.AI_ALL_TASKS_MAX_EVENTS, ai.agent_batch_limit())
     with db() as conn:
         rows = conn.execute(
             """SELECT t.*, en.name AS entity_name FROM ai_tasks t
@@ -3416,6 +3414,7 @@ def build_all_tasks_bundle() -> dict[str, Any]:
         selected: list[dict[str, Any]] = []
         remaining_tasks = 0
         included_events = 0
+        valid_tasks = 0
         entity_groups: dict[int, list[dict[str, Any]]] = {}
         for task in tasks:
             event_ids = [int(x) for x in (task["request_meta"].get("event_ids") or [])]
@@ -3430,9 +3429,10 @@ def build_all_tasks_bundle() -> dict[str, Any]:
                 # 任务全部事件已被合并/删除，任务失效。
                 conn.execute("DELETE FROM ai_tasks WHERE id=?", (task["id"],))
                 continue
+            valid_tasks += 1
             if (
                 len(selected) >= config.AI_ALL_TASKS_MAX_TASKS
-                or included_events + len(events) > config.AI_ALL_TASKS_MAX_EVENTS
+                or included_events + len(events) > event_cap
             ):
                 remaining_tasks += 1
                 continue
@@ -3453,6 +3453,15 @@ def build_all_tasks_bundle() -> dict[str, Any]:
                     items.append((event, docs))
             if items:
                 groups.append((entity, items))
+        # 再按提示词字符预算裁剪，避免“处理全部任务”总指令超出 TRAE 输入上限。
+        groups = ai.fit_multi_entity_groups(groups)
+        task_by_entity = {int(task["entity_id"]): task for task in selected}
+        selected = [
+            task_by_entity[int(entity["id"])]
+            for entity, _ in groups
+            if int(entity["id"]) in task_by_entity
+        ]
+        remaining_tasks = max(0, valid_tasks - len(selected))
         total_pending = int(conn.execute(
             "SELECT COUNT(*) c FROM events WHERE ai_status='pending_agent'"
         ).fetchone()["c"] or 0)
@@ -3465,7 +3474,7 @@ def build_all_tasks_bundle() -> dict[str, Any]:
             "event_count": 0,
             "remaining_tasks": 0,
             "remaining_events": total_pending,
-            "max_events": config.AI_ALL_TASKS_MAX_EVENTS,
+            "max_events": event_cap,
             "max_tasks": config.AI_ALL_TASKS_MAX_TASKS,
         }
     built = ai.build_multi_entity_task(groups)
@@ -3478,7 +3487,7 @@ def build_all_tasks_bundle() -> dict[str, Any]:
         "entity_names": built["entity_names"],
         "remaining_tasks": remaining_tasks,
         "remaining_events": max(0, total_pending - len(built["event_ids"])),
-        "max_events": config.AI_ALL_TASKS_MAX_EVENTS,
+        "max_events": event_cap,
         "max_tasks": config.AI_ALL_TASKS_MAX_TASKS,
         "promptVersion": built["promptVersion"],
     }

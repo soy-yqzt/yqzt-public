@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>舆情侦探 · 管理后台</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3.3.5-20261224" />
-  <link rel="stylesheet" href="/static/admin.css?v=3.3.5-20261224" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.3.6-20261225" />
+  <link rel="stylesheet" href="/static/admin.css?v=3.3.6-20261225" />
 </head>
 <body>
   <header class="topbar">
@@ -257,8 +257,9 @@
             <input id="aiTimeout" type="number" min="5" max="180" step="1" />
           </div>
           <div class="field">
-            <label for="aiMaxEvents">API 直连单次最多分析事件数（TRAE 队列固定 24 条）</label>
+            <label for="aiMaxEvents">AI 单次最多分析事件数（API 直连与 TRAE 队列共用）</label>
             <input id="aiMaxEvents" type="number" min="1" max="24" step="1" />
+            <span class="hint">建议 6～10 条；队列模式保存后会立即重组待处理任务，超长提示词会自动拆分。</span>
           </div>
         </div>
         <div class="admin-form-row">
@@ -478,6 +479,6 @@
   </div>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="/static/admin.js?v=3.3.5-20261224"></script>
+  <script src="/static/admin.js?v=3.3.6-20261225"></script>
 </body>
 </html>

@@ -29,13 +29,16 @@ AI_BASE_URL = os.getenv("AI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
 AI_MODEL = os.getenv("AI_MODEL", "gpt-4o-mini")
 AI_PROVIDER_NAME = os.getenv("AI_PROVIDER_NAME", "OpenAI-compatible").strip()
 AI_TIMEOUT = float(os.getenv("AI_TIMEOUT", "45"))
-AI_MAX_EVENTS = int(os.getenv("AI_MAX_EVENTS", "24"))
+AI_MAX_EVENTS = int(os.getenv("AI_MAX_EVENTS", "8"))
 # api=后端直连 OpenAI 兼容接口；trae_agent=进入队列，由 TRAE 客户端处理；rule=纯规则
 AI_MODE = os.getenv("AI_MODE", "").strip().lower()
 if AI_MODE not in {"api", "trae_agent", "rule"}:
     AI_MODE = "api" if AI_API_KEY else "rule"
 AI_AGENT_MODEL = os.getenv("AI_AGENT_MODEL", "trae-client").strip()
 AI_ENABLED = AI_MODE in {"api", "trae_agent"}
+# TRAE 单任务提示词字符预算：TRAE 客户端对超长输入会拒绝处理，
+# 超出时自动减少本批事件数（至少保留 1 个事件）。
+AI_AGENT_PROMPT_BUDGET = int(os.getenv("AI_AGENT_PROMPT_BUDGET", "16000"))
 # 处理全部任务：一次合并回填的事件/任务上限（过多会导致 AI 输出被截断、事件遗漏）。
 AI_ALL_TASKS_MAX_EVENTS = int(os.getenv("AI_ALL_TASKS_MAX_EVENTS", "24"))
 AI_ALL_TASKS_MAX_TASKS = int(os.getenv("AI_ALL_TASKS_MAX_TASKS", "8"))

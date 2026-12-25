@@ -31,7 +31,7 @@ async def lifespan(app: FastAPI):
         await services.stop_hot_scheduler()
 
 
-app = FastAPI(title="舆情侦探", version="3.3.5", lifespan=lifespan)
+app = FastAPI(title="舆情侦探", version="3.3.6", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(config.STATIC_DIR)), name="static")
 
 
@@ -211,7 +211,7 @@ async def health():
     return {
         "ok": True,
         "service": "舆情侦探",
-        "version": "3.3.5",
+        "version": "3.3.6",
         "ruleVersion": grading.RULE_VERSION,
         "ai": ai.status(),
         "sources": [
@@ -715,7 +715,11 @@ async def get_ai_settings(_: None = Depends(require_admin)):
 @app.put("/api/admin/ai/settings")
 async def update_ai_settings(body: AiSettingsRequest, _: None = Depends(require_admin)):
     try:
-        return ai_settings.save_settings(body.model_dump())
+        result = ai_settings.save_settings(body.model_dump())
+        # 队列模式下立即按新的单次上限/长度预算重组已有待处理任务。
+        if config.AI_MODE == "trae_agent":
+            result["reconsolidated"] = services.consolidate_pending_agent_tasks()
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
