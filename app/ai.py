@@ -198,6 +198,8 @@ def status() -> dict[str, Any]:
             "provider": config.AI_PROVIDER_NAME or "TRAE Agent（客户端）",
             "base_url": None,
             "model": config.AI_AGENT_MODEL,
+            "max_events": agent_batch_limit(),
+            "prompt_budget": config.AI_AGENT_PROMPT_BUDGET,
             "message": "TRAE Agent 队列模式：新事件进入待处理队列，由 TRAE 客户端判断后回填",
         }
     if config.AI_MODE == "api":
@@ -207,6 +209,7 @@ def status() -> dict[str, Any]:
             "provider": config.AI_PROVIDER_NAME,
             "base_url": config.AI_BASE_URL,
             "model": config.AI_MODEL,
+            "max_events": agent_batch_limit(),
             "message": f"AI 已配置：{config.AI_MODEL}",
         }
     return {

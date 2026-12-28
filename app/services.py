@@ -1064,14 +1064,26 @@ def _consolidate_agent_tasks(
         ).rowcount
         return bool(removed)
     limit = ai.agent_batch_limit()
-    items: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
-    for event_id in pending_ids[:limit]:
-        event = _event_dict(
-            conn.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
-        )
-        docs = _event_documents(conn, event_id)
-        if event and docs:
-            items.append((event, docs))
+    batch_ids = pending_ids[:limit]
+    placeholders = ",".join("?" for _ in batch_ids)
+    events_by_id = {
+        int(row["id"]): _event_dict(row)
+        for row in conn.execute(
+            f"SELECT * FROM events WHERE id IN ({placeholders})", batch_ids
+        ).fetchall()
+    }
+    docs_by_event: dict[int, list[dict[str, Any]]] = {}
+    for row in conn.execute(
+        f"SELECT * FROM documents WHERE event_id IN ({placeholders}) "
+        "ORDER BY authority DESC, id ASC",
+        batch_ids,
+    ).fetchall():
+        docs_by_event.setdefault(int(row["event_id"]), []).append(dict(row))
+    items: list[tuple[dict[str, Any], list[dict[str, Any]]]] = [
+        (events_by_id[event_id], docs_by_event[event_id])
+        for event_id in batch_ids
+        if event_id in events_by_id and docs_by_event.get(event_id)
+    ]
     if not items:
         return False
     # 事件数 + 提示词字符数双重裁剪，避免整批复制到 TRAE 时输入超限。
