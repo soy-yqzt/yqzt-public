@@ -1,6 +1,7 @@
 """舆情侦探 Web 服务入口。"""
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -23,11 +24,18 @@ async def lifespan(app: FastAPI):
     services.reconcile_red_flag_events()
     ai_settings.apply()
     services.init_default_data()
-    services.consolidate_pending_agent_tasks()
+    # 队列重排首次启动可能要重建大量任务：放到后台线程执行，
+    # 先让 /api/health 可用，避免平台因启动超时判定部署失败。
+    app.state.reconsolidate_task = asyncio.create_task(
+        asyncio.to_thread(services.consolidate_pending_agent_tasks)
+    )
     services.start_hot_scheduler()
     try:
         yield
     finally:
+        task = getattr(app.state, "reconsolidate_task", None)
+        if task and not task.done():
+            task.cancel()
         await services.stop_hot_scheduler()
 
 
