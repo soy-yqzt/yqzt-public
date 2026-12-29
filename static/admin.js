@@ -774,6 +774,29 @@
     }).join("");
   }
 
+  function renderTaintedRules(tainted, labels) {
+    const meta = labels || {};
+    const keys = Object.keys(meta).length ? Object.keys(meta) : Object.keys(tainted || {});
+    $("#taintedRulesEditor").innerHTML = keys.map((key) => `
+      <label class="rule-toggle-item">
+        <input type="checkbox" data-tainted-key="${esc(key)}" ${tainted && tainted[key] === false ? "" : "checked"} />
+        <span>${esc(meta[key] || key)}</span>
+      </label>`).join("");
+  }
+
+  function renderTagRules(rules) {
+    const list = rules || [];
+    $("#tagRulesEditor").innerHTML = list.map((item) => `
+      <div class="rule-tag-card" data-tag-key="${esc(item.key || "")}">
+        <div class="rule-tag-head">
+          <input type="text" data-tag-label value="${esc(item.label || "")}" placeholder="标签名" maxlength="20" />
+          <label class="hint"><input type="checkbox" data-tag-enabled ${item.enabled === false ? "" : "checked"} /> 启用</label>
+        </div>
+        <span class="rule-tag-key">标识：${esc(item.key || "")}</span>
+        <textarea class="admin-batch-input" data-tag-keywords placeholder="多个关键词用逗号或换行分隔">${esc((item.keywords || []).join(", "))}</textarea>
+      </div>`).join("");
+  }
+
   function renderRules() {
     const data = state.rules;
     if (!data) return;
@@ -790,6 +813,8 @@
     $("#floorUnclarifiedRumor").value = floors.unclarifiedRumor ?? 20;
     $("#floorOfficialAction").value = floors.officialAction ?? 42;
     renderRuleTerms(data.terms || {});
+    renderTaintedRules(data.tainted || {}, data.taintedLabels || {});
+    renderTagRules(data.tagRules || data.tagDefaults || []);
     $("#ruleMeta").textContent = `规则版本 ${data.ruleVersion || "—"} · `
       + `${data.source === "database" ? "已保存自定义规则" : "默认规则"}`
       + (data.updatedAt ? ` · 最近保存 ${formatTime(data.updatedAt)}` : "");
@@ -825,6 +850,19 @@
         });
         return terms;
       })(),
+      tainted: (() => {
+        const tainted = {};
+        $$("[data-tainted-key]").forEach((el) => {
+          tainted[el.dataset.taintedKey] = !!el.checked;
+        });
+        return tainted;
+      })(),
+      tagRules: $$("#tagRulesEditor .rule-tag-card").map((card) => ({
+        key: card.dataset.tagKey,
+        label: ((card.querySelector("[data-tag-label]") || {}).value || "").trim(),
+        enabled: !!((card.querySelector("[data-tag-enabled]") || {}).checked),
+        keywords: splitList(((card.querySelector("[data-tag-keywords]") || {}).value || "")),
+      })),
     };
   }
 
@@ -857,6 +895,8 @@
     $("#floorUnclarifiedRumor").value = defaults.floors.unclarifiedRumor;
     $("#floorOfficialAction").value = defaults.floors.officialAction;
     renderRuleTerms(defaults.terms || (state.rules && state.rules.termDefaults) || {});
+    renderTaintedRules(defaults.tainted || {}, state.rules && state.rules.taintedLabels);
+    renderTagRules(defaults.tagRules || (state.rules && state.rules.tagDefaults) || []);
     $("#rulesHint").textContent = "已填入默认值，点击「保存规则」后生效";
   }
 

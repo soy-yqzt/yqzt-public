@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>舆情侦探 · 管理后台</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3.3.7-20261228" />
-  <link rel="stylesheet" href="/static/admin.css?v=3.3.7-20261228" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.4.0-20261229" />
+  <link rel="stylesheet" href="/static/admin.css?v=3.4.0-20261229" />
 </head>
 <body>
   <header class="topbar">
@@ -192,6 +192,25 @@
         </div>
         <div id="ruleTermsEditor" class="rule-terms-grid"></div>
         <p class="hint">修改关键词会影响后续规则兜底分析与重新分析；如需恢复原始词库，点击下方「恢复默认」。</p>
+      </section>
+      <section class="panel admin-card rule-extra-panel">
+        <div class="panel-head">
+          <div>
+            <h2>高风险标记（劣迹）规则</h2>
+            <span class="hint">命中任一开启条件的实体在档案页标记「劣迹」；关闭后该条件不再触发劣迹判定</span>
+          </div>
+        </div>
+        <div id="taintedRulesEditor" class="rule-toggle-grid"></div>
+      </section>
+      <section class="panel admin-card rule-extra-panel">
+        <div class="panel-head">
+          <div>
+            <h2>实体档案标签规则</h2>
+            <span class="hint">决定实体档案「风险类别」与事件标签的呈现：标签名、命中关键词、启停均可调整</span>
+          </div>
+        </div>
+        <div id="tagRulesEditor" class="rule-tag-grid"></div>
+        <p class="hint">事件标题、摘要或已生成标签命中关键词时，该标签会显示在实体档案页；关闭后不再生成与展示该标签。</p>
       </section>
       <div class="admin-form-row">
         <button id="saveRulesBtn" class="btn btn-primary" type="button">保存规则</button>
@@ -479,6 +498,6 @@
   </div>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="/static/admin.js?v=3.3.7-20261228"></script>
+  <script src="/static/admin.js?v=3.4.0-20261229"></script>
 </body>
 </html>

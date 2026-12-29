@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>舆情侦探 · 名人/IP 舆情定级</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3.3.7-20261228" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.4.0-20261229" />
 </head>
 <body>
   <header class="topbar">
@@ -50,31 +50,6 @@
         <button class="stat-card stat-pending" id="statPendingBtn" type="button"><span>待复核</span><strong id="statPending">0</strong></button>
       </div>
 
-      <section class="panel entity-panel">
-        <div class="panel-head">
-          <h2>已建档实体</h2>
-          <button id="refreshEntities" class="icon-btn" type="button" title="刷新档案">刷新</button>
-        </div>
-        <input id="entityFilter" class="filter-input" type="search" placeholder="筛选人物 / IP 名称" />
-        <div id="levelFilter" class="level-filter" role="group" aria-label="按舆情等级筛选">
-          <button class="level-chip active" type="button" data-level-filter="">全部</button>
-          <button class="level-chip level-red" type="button" data-level-filter="red">红色</button>
-          <button class="level-chip level-orange" type="button" data-level-filter="orange">橙色</button>
-          <button class="level-chip level-yellow" type="button" data-level-filter="yellow">黄色</button>
-          <button class="level-chip level-blue" type="button" data-level-filter="blue">蓝色</button>
-        </div>
-        <div id="entityList" class="entity-list">
-          <div class="list-empty">暂无档案，先在右侧收录一个目标。</div>
-        </div>
-      </section>
-
-      <section class="panel source-panel">
-        <div class="panel-head"><h2>数据源状态</h2></div>
-        <div id="sourceList" class="source-list"></div>
-      </section>
-    </aside>
-
-    <main class="main">
       <section class="panel collect-card">
         <div class="collect-copy">
           <h2>收录并检索</h2>
@@ -110,12 +85,37 @@
         <div class="collect-hint" id="collectHint">首次收录会检索 360 / 百度等公开网页、B站并聚合重复事件，通常需要几十秒。</div>
       </section>
 
+      <section class="panel source-panel">
+        <div class="panel-head"><h2>数据源状态</h2></div>
+        <div id="sourceList" class="source-list"></div>
+      </section>
+    </aside>
+
+    <main class="main">
+      <section class="panel entity-panel">
+        <div class="panel-head">
+          <h2>已建档实体</h2>
+          <button id="refreshEntities" class="icon-btn" type="button" title="刷新档案">刷新</button>
+        </div>
+        <input id="entityFilter" class="filter-input" type="search" placeholder="筛选人物 / IP 名称" />
+        <div id="levelFilter" class="level-filter" role="group" aria-label="按舆情等级筛选">
+          <button class="level-chip active" type="button" data-level-filter="">全部</button>
+          <button class="level-chip level-red" type="button" data-level-filter="red">红色</button>
+          <button class="level-chip level-orange" type="button" data-level-filter="orange">橙色</button>
+          <button class="level-chip level-yellow" type="button" data-level-filter="yellow">黄色</button>
+          <button class="level-chip level-blue" type="button" data-level-filter="blue">蓝色</button>
+        </div>
+        <div id="entityList" class="entity-list">
+          <div class="list-empty">暂无档案，先在左侧收录一个目标。</div>
+        </div>
+      </section>
+
       <section id="detail" class="detail">
         <div class="empty-state">
           <div class="empty-mark">舆</div>
           <h2>从一个名字开始</h2>
           <p>【收录并检索】：输入人物或 IP 名称后，系统会抓取公开信息、聚合事件、抽取定级事实，并计算风险等级，结果将沉淀入库。<br />
-            【已建档实体】：快速筛选已入库档案，也可以在档案中更新收录舆情。<br />
+            【已建档实体】：点击任意实体卡片，会在新标签页打开完整档案，主页面不会因加载档案而卡顿。<br />
             【全网热搜】：根据全网热搜榜单实时抓取舆情，弹出提示并自动建档。<br />
             红/橙/黄/蓝等级代表风险从高到低。</p>
           <div class="empty-features">
@@ -331,6 +331,6 @@
   </div>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="/static/app.js?v=3.3.7-20261228"></script>
+  <script src="/static/app.js?v=3.4.0-20261229"></script>
 </body>
 </html>

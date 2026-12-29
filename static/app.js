@@ -332,18 +332,19 @@
     if (!items.length) {
       const hint = keyword || state.levelFilter
         ? "没有符合筛选条件的档案。"
-        : "暂无档案，先在右侧收录一个目标。";
+        : "暂无档案，先在左侧收录一个目标。";
       root.innerHTML = `<div class="list-empty">${hint}</div>`;
       return;
     }
     root.innerHTML = items.map((entity) => `
-      <button type="button" class="entity-item ${entity.id === state.entityId ? "active" : ""}" data-entity-id="${entity.id}">
+      <a class="entity-item" href="/entity/${entity.id}" target="_blank" rel="noopener"
+         title="在新标签页打开完整档案">
         <span>
           <span class="name">${esc(entity.name)}</span>
           <span class="meta">${esc(CATEGORY_LABEL[entity.category] || entity.category || "名人")} · ${entity.event_count || 0} 个事件</span>
         </span>
         ${levelBadge(entity.overall_level)}
-      </button>
+      </a>
     `).join("");
   }
 
@@ -1675,8 +1676,6 @@
     $("#statPendingBtn").addEventListener("click", openReview);
 
     $("#detail").addEventListener("click", async (e) => {
-      const entityBtn = e.target.closest("[data-entity-id]");
-      if (entityBtn) { loadDetail(Number(entityBtn.dataset.entityId)); return; }
       const btn = e.target.closest("[data-action]");
       if (!btn) return;
       const action = btn.dataset.action;
@@ -1725,11 +1724,6 @@
       } else if (action === "admin-entity") {
         toast("规则：等级与劣迹解耦；红/橙必须有依据；时间不会自动洗白；知识库只提供事实。", "");
       }
-    });
-
-    $("#entityList").addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-entity-id]");
-      if (btn) loadDetail(Number(btn.dataset.entityId));
     });
 
     $("#hotList").addEventListener("click", async (e) => {

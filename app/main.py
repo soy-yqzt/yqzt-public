@@ -39,7 +39,7 @@ async def lifespan(app: FastAPI):
         await services.stop_hot_scheduler()
 
 
-app = FastAPI(title="舆情侦探", version="3.3.7", lifespan=lifespan)
+app = FastAPI(title="舆情侦探", version="3.4.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(config.STATIC_DIR)), name="static")
 
 
@@ -191,6 +191,8 @@ class RulesPayload(BaseModel):
     blockedSources: list[str] = Field(default_factory=list)
     blockedKeywords: list[str] = Field(default_factory=list)
     terms: dict[str, Any] = Field(default_factory=dict)
+    tainted: dict[str, bool] = Field(default_factory=dict)
+    tagRules: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class EntityProfileRequest(BaseModel):
@@ -214,12 +216,19 @@ async def admin_page():
     return FileResponse(str(config.STATIC_DIR / "admin.html"))
 
 
+@app.get("/entity")
+@app.get("/entity/{entity_id}")
+async def entity_page(entity_id: int | None = None):
+    """实体档案独立页面：前台点击实体卡片在新标签页打开，避免主页面卡顿。"""
+    return FileResponse(str(config.STATIC_DIR / "entity.html"))
+
+
 @app.get("/api/health")
 async def health():
     return {
         "ok": True,
         "service": "舆情侦探",
-        "version": "3.3.7",
+        "version": "3.4.0",
         "ruleVersion": grading.RULE_VERSION,
         "ai": ai.status(),
         "sources": [

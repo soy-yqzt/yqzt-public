@@ -101,6 +101,19 @@ a:hover { text-decoration: underline; }
 .sidebar { position: sticky; top: 92px; display: flex; flex-direction: column; gap: 16px; }
 .main { min-width: 0; display: flex; flex-direction: column; gap: 18px; }
 
+/* 独立实体档案页 */
+.archive-main {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 20px 26px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+@media (max-width: 640px) {
+  .archive-main { padding: 14px 14px 36px; }
+}
+
 .panel {
   background: var(--panel);
   border: 1px solid var(--line);
@@ -139,7 +152,14 @@ a:hover { text-decoration: underline; }
 }
 .filter-input:focus { border-color: #84adff; box-shadow: 0 0 0 3px rgba(29,78,216,.1); }
 
-.entity-list { margin-top: 10px; max-height: 430px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.entity-list {
+  margin-top: 10px;
+  max-height: 470px;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(228px, 1fr));
+  gap: 8px;
+}
 .entity-item {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   width: 100%;
@@ -149,6 +169,8 @@ a:hover { text-decoration: underline; }
   border-radius: 12px;
   background: #fff;
   transition: .16s ease;
+  text-decoration: none;
+  color: inherit;
 }
 .entity-item:hover { border-color: #b6c8e6; background: #f8faff; transform: translateY(-1px); }
 .entity-item.active { border-color: #8fb1f5; background: #f4f8ff; }
@@ -169,6 +191,13 @@ a:hover { text-decoration: underline; }
 .collect-copy h2 { font-size: 19px; margin-bottom: 4px; }
 .collect-copy p { margin: 0 0 16px; color: var(--muted); max-width: 940px; }
 .collect-form { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+/* 收录卡片位于左侧栏时的紧凑布局 */
+.sidebar .collect-card { padding: 16px; }
+.sidebar .collect-copy h2 { font-size: 16px; }
+.sidebar .collect-copy p { font-size: 12px; line-height: 1.55; margin-bottom: 12px; }
+.sidebar .collect-form { flex-direction: column; align-items: stretch; gap: 10px; }
+.sidebar .collect-btn { width: 100%; }
+.sidebar .collect-hint { font-size: 12px; line-height: 1.5; }
 .field { display: flex; flex-direction: column; gap: 5px; }
 .field-grow { flex: 1 1 240px; }
 .field-alias { flex: 1 1 180px; }

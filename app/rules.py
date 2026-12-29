@@ -36,6 +36,51 @@ for _group, (_terms_attr, _ranges_attr) in _TERM_GROUP_ATTR.items():
             "score": int(_DEFAULT_BASE_SCORE.get(_code, _low)),
         }
 
+# 高风险标记（劣迹）触发条件：后台可逐项开启 / 关闭。
+DEFAULT_TAINTED = {
+    "domesticCriminalJudgment": True,
+    "domesticAdministrativePenalty": True,
+    "officialMediaBoycottRemoval": True,
+    "aiCandidateWithBasis": True,
+}
+TAINTED_LABELS = {
+    "domesticCriminalJudgment": "境内司法判决有罪",
+    "domesticAdministrativePenalty": "境内行政处罚（税务 / 公安 / 文旅等）",
+    "officialMediaBoycottRemoval": "官媒点名 + 行业抵制 + 作品下架",
+    "aiCandidateWithBasis": "AI 劣迹候选 + 可核实依据",
+}
+
+# 实体档案可呈现的标签：标签名、命中关键词、是否启用均可在后台调整。
+_TAG_KEYS = {
+    "税务": "tax",
+    "司法": "justice",
+    "私德": "moral",
+    "政治敏感": "political",
+    "封禁下架": "banned",
+    "品牌解约": "brand",
+    "学术不端": "academic",
+    "不当言论": "speech",
+    "澄清反证": "cleared",
+    "体育": "sports",
+    "节目/IP": "ip",
+    "官方通报": "official",
+}
+_DEFAULT_TAG_RULES: list[dict[str, Any]] = [
+    {
+        "key": _TAG_KEYS.get(_label, _label),
+        "label": _label,
+        "keywords": list(_words),
+        "enabled": True,
+    }
+    for _label, _words in config.TAG_KEYWORDS.items()
+]
+_DEFAULT_TAG_RULES.append({
+    "key": "danmei",
+    "label": "耽美",
+    "keywords": ["耽美", "耽改", "BL剧", "腐剧", "原耽", "耽美剧", "男男CP"],
+    "enabled": True,
+})
+
 _DEFAULT_BLOCKED_SOURCES = [
     "image.so.com",
     "_360图片",
@@ -62,6 +107,8 @@ _DEFAULTS: dict[str, Any] = {
     "blockedSources": list(_DEFAULT_BLOCKED_SOURCES),
     "blockedKeywords": [],
     "terms": copy.deepcopy(_DEFAULT_TERM_RULES),
+    "tainted": dict(DEFAULT_TAINTED),
+    "tagRules": copy.deepcopy(_DEFAULT_TAG_RULES),
 }
 
 _ACTIVE: dict[str, Any] = copy.deepcopy(_DEFAULTS)
@@ -119,7 +166,48 @@ def _merge(raw: Any) -> dict[str, Any]:
             item["score"] = int(incoming.get("score", item["score"]))
         except (TypeError, ValueError):
             pass
+    raw_tainted = raw.get("tainted") if isinstance(raw.get("tainted"), dict) else {}
+    for key in data["tainted"]:
+        if key in raw_tainted:
+            data["tainted"][key] = bool(raw_tainted[key])
+    raw_tags = raw.get("tagRules")
+    if isinstance(raw_tags, list):
+        data["tagRules"] = _merge_tag_rules(data["tagRules"], raw_tags)
     return data
+
+
+def _merge_tag_rules(
+    defaults_rules: list[dict[str, Any]], incoming_rules: list[Any]
+) -> list[dict[str, Any]]:
+    patches: dict[str, dict[str, Any]] = {}
+    for item in incoming_rules:
+        if isinstance(item, dict) and str(item.get("key") or "").strip():
+            patches[str(item["key"]).strip()[:30]] = item
+    merged: list[dict[str, Any]] = []
+    for item in defaults_rules:
+        current = copy.deepcopy(item)
+        patch = patches.pop(current["key"], None)
+        if isinstance(patch, dict):
+            label = str(patch.get("label") or "").strip()
+            if label:
+                current["label"] = label[:20]
+            if "keywords" in patch:
+                current["keywords"] = _normalize_list(patch.get("keywords"))
+            current["enabled"] = bool(patch.get("enabled", current["enabled"]))
+        merged.append(current)
+    # 允许后台新增自定义标签
+    for key, patch in patches.items():
+        label = str(patch.get("label") or "").strip()[:20]
+        keywords = _normalize_list(patch.get("keywords"))
+        if not label or not keywords:
+            continue
+        merged.append({
+            "key": key,
+            "label": label,
+            "keywords": keywords,
+            "enabled": bool(patch.get("enabled", True)),
+        })
+    return merged
 
 
 def _validate(data: dict[str, Any]) -> dict[str, Any]:
@@ -135,6 +223,16 @@ def _validate(data: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"判断词 {code} 的分值需在 -20-100 之间")
         if any(len(term) > 30 for term in item["terms"]):
             raise ValueError(f"判断词 {code} 存在过长关键词（单个不超过 30 字）")
+    seen_labels: set[str] = set()
+    for item in data["tagRules"]:
+        label = item.get("label") or ""
+        if not label:
+            raise ValueError("实体档案标签名称不能为空")
+        if label in seen_labels:
+            raise ValueError(f"实体档案标签「{label}」重复")
+        seen_labels.add(label)
+        if any(len(term) > 30 for term in item.get("keywords") or []):
+            raise ValueError(f"标签「{label}」存在过长关键词（单个不超过 30 字）")
     return data
 
 
@@ -173,20 +271,33 @@ def _apply_terms(terms: dict[str, dict[str, Any]]) -> None:
 
 
 def apply() -> dict[str, Any]:
-    """把数据库中的规则写入运行时（阈值 / 保底分 / 判断词库）。"""
+    """把数据库中的规则写入运行时（阈值 / 保底分 / 判断词库 / 劣迹与标签规则）。"""
     global _ACTIVE
     data = _validate(load())
     grading.THRESHOLDS.update(data["thresholds"])
     grading.FLOORS.update(data["floors"])
+    grading.TAINTED_RULES.update(data["tainted"])
     _apply_terms(data["terms"])
+    config.TAG_KEYWORDS = {
+        item["label"]: list(item["keywords"])
+        for item in data["tagRules"]
+        if item.get("enabled") and item.get("keywords")
+    }
     _ACTIVE = data
     return data
+
+
+def tag_rules() -> list[dict[str, Any]]:
+    """当前生效的实体档案标签规则。"""
+    return copy.deepcopy(_ACTIVE.get("tagRules") or _DEFAULTS["tagRules"])
 
 
 def public_config() -> dict[str, Any]:
     data = copy.deepcopy(_ACTIVE)
     data["defaults"] = defaults()
     data["termDefaults"] = copy.deepcopy(_DEFAULT_TERM_RULES)
+    data["taintedLabels"] = dict(TAINTED_LABELS)
+    data["tagDefaults"] = copy.deepcopy(_DEFAULT_TAG_RULES)
     data["ruleVersion"] = grading.RULE_VERSION
     data["source"] = "default"
     data["updatedAt"] = None

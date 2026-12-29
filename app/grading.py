@@ -15,7 +15,15 @@ from typing import Any
 from .config import LEVEL_LABELS
 from .textutil import detect_risk_signals
 
-RULE_VERSION = "3.3.0"
+RULE_VERSION = "3.4.0"
+
+# 高风险标记（劣迹）触发条件，可由后台「规则修订」页逐项开关。
+TAINTED_RULES = {
+    "domesticCriminalJudgment": True,
+    "domesticAdministrativePenalty": True,
+    "officialMediaBoycottRemoval": True,
+    "aiCandidateWithBasis": True,
+}
 
 # 合作风险“一票否决”类别：已定案即判红，不再按普通 A 级降为橙。
 VETO_SIGNALS = {
@@ -336,14 +344,23 @@ def judge_tainted(entity: dict[str, Any] | None, facts: dict[str, Any]) -> bool:
     if facts.get("subject_role") in {"related", "third_party", "plaintiff", "victim"}:
         return False
     flags = facts["flags"]
-    if flags["hasDomesticCriminalJudgment"]:
+    if TAINTED_RULES.get("domesticCriminalJudgment", True) and flags["hasDomesticCriminalJudgment"]:
         return True
-    if flags["hasDomesticAdministrativePenalty"]:
+    if TAINTED_RULES.get("domesticAdministrativePenalty", True) and flags["hasDomesticAdministrativePenalty"]:
         return True
-    if flags["hasOfficialMediaNaming"] and flags["hasIndustryBoycott"] and flags["hasWorksRemoved"]:
+    if (
+        TAINTED_RULES.get("officialMediaBoycottRemoval", True)
+        and flags["hasOfficialMediaNaming"]
+        and flags["hasIndustryBoycott"]
+        and flags["hasWorksRemoved"]
+    ):
         return True
     # AI 明确给出劣迹候选时，必须绑定依据，且不得仅因红色推导。
-    if facts["tainted_candidate"] and facts["tainted_basis_ids"]:
+    if (
+        TAINTED_RULES.get("aiCandidateWithBasis", True)
+        and facts["tainted_candidate"]
+        and facts["tainted_basis_ids"]
+    ):
         return True
     return False
 

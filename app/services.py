@@ -247,11 +247,18 @@ async def probe_all_platform_status(
 # ---------------------------------------------------------------------------
 # 事件聚合
 # ---------------------------------------------------------------------------
+_COLLECT_EXTRA_TERMS = (
+    # 耽美 / 耽改题材本身即可作为收录理由：主演耽美剧或剧集本身的争议需要留档。
+    "耽美", "耽改", "BL剧", "腐剧", "原耽", "耽美剧", "男男CP",
+)
+
+
 def _negative_relevance(text: str) -> bool:
     text = text or ""
     patterns = []
     for words in config.NEGATIVE_TERMS.values():
         patterns.extend(words)
+    patterns.extend(_COLLECT_EXTRA_TERMS)
     patterns.extend(["胜诉", "澄清", "辟谣", "不予立案", "处罚", "判决", "封禁", "下架", "解约", "道歉", "塌房", "翻车", "通报"])
     return any(word in text for word in patterns)
 
@@ -1760,6 +1767,36 @@ def _conclusion_sentence(
     return _clean_sentence(best[1]), best[2]
 
 
+def _tag_category_chips(
+    events: list[dict[str, Any]], seen: set[str]
+) -> list[dict[str, str]]:
+    """把事件标签（如「耽美」）转成档案卡片的类别标签，规则可在后台调整。"""
+    chips: list[dict[str, str]] = []
+    tag_rules_cfg = rules.tag_rules()
+    for event in events:
+        tags = [str(tag) for tag in (event.get("tags") or [])]
+        facts = event.get("facts") or {}
+        text = " ".join([
+            str(event.get("title") or ""),
+            " ".join(tags),
+            " ".join(
+                str(item.get("desc") or "")
+                for item in (facts.get("A") or []) + (facts.get("B") or [])
+            ),
+        ])
+        for rule in tag_rules_cfg:
+            if not rule.get("enabled"):
+                continue
+            label = str(rule.get("label") or "")
+            if not label or label in seen or any(chip["label"] == label for chip in chips):
+                continue
+            if label in tags or any(word and word in text for word in (rule.get("keywords") or [])):
+                chips.append({"label": label, "level": "yellow"})
+        if len(chips) >= 4:
+            break
+    return chips
+
+
 def _build_risk_profile(entity: dict[str, Any], events: list[dict[str, Any]]) -> dict[str, Any]:
     """按核查表口径生成档案卡片的类别标签、风险点与官方结论摘要。"""
     if not events:
@@ -1804,6 +1841,7 @@ def _build_risk_profile(entity: dict[str, Any], events: list[dict[str, Any]]) ->
                 categories.append({"label": chip_label, "level": tone})
         if len(categories) >= 6:
             break
+    categories.extend(_tag_category_chips(top_events, seen))
     if overall == "blue" and any((e.get("facts") or {}).get("cleared") for e in top_events):
         categories.append({"label": "已澄清", "level": "blue"})
 
