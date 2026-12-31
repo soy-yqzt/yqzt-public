@@ -101,17 +101,17 @@ a:hover { text-decoration: underline; }
 .sidebar { position: sticky; top: 92px; display: flex; flex-direction: column; gap: 16px; }
 .main { min-width: 0; display: flex; flex-direction: column; gap: 18px; }
 
-/* 独立实体档案页 */
-.archive-main {
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 20px 26px 48px;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
+/* 独立实体档案页：复用前台详情面板，隐藏侧栏与热搜横幅，保留全部按键与标签 */
+body.focus-mode .sidebar,
+body.focus-mode .entity-panel,
+body.focus-mode .page-alert-wrap { display: none; }
+body.focus-mode .layout {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 1320px;
+  padding-top: 12px;
 }
 @media (max-width: 640px) {
-  .archive-main { padding: 14px 14px 36px; }
+  body.focus-mode .layout { padding: 10px 12px 32px; }
 }
 
 .panel {

@@ -66,4 +66,5 @@ def test_entity_archive_page_route():
     client = TestClient(app)
     response = client.get("/entity/1")
     assert response.status_code == 200
-    assert "entity.js" in response.text
+    # 档案页复用前台同一套详情面板，保证按键与标签完整
+    assert "app.js" in response.text

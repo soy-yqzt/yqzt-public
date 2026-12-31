@@ -39,7 +39,7 @@ async def lifespan(app: FastAPI):
         await services.stop_hot_scheduler()
 
 
-app = FastAPI(title="舆情侦探", version="3.5.0", lifespan=lifespan)
+app = FastAPI(title="舆情侦探", version="3.5.1", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(config.STATIC_DIR)), name="static")
 
 
@@ -225,8 +225,8 @@ async def admin_page():
 @app.get("/entity")
 @app.get("/entity/{entity_id}")
 async def entity_page(entity_id: int | None = None):
-    """实体档案独立页面：前台点击实体卡片在新标签页打开，避免主页面卡顿。"""
-    return FileResponse(str(config.STATIC_DIR / "entity.html"))
+    """实体档案独立页面：复用前台同一套详情面板（保留全部按键与标签）。"""
+    return FileResponse(str(config.STATIC_DIR / "index.html"))
 
 
 @app.get("/api/health")
@@ -234,7 +234,7 @@ async def health():
     return {
         "ok": True,
         "service": "舆情侦探",
-        "version": "3.5.0",
+        "version": "3.5.1",
         "ruleVersion": grading.RULE_VERSION,
         "ai": ai.status(),
         "sources": [

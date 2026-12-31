@@ -17,6 +17,15 @@
     loadingIndex: 0,
   };
 
+  // /entity/{id} 与 /?entity={id} 以「档案独立页」模式打开：复用同一套详情面板，
+  // 保留原有的全部按键与标签，同时避免在主页面加载档案造成阻塞。
+  const FOCUS_ENTITY_ID = (() => {
+    const match = location.pathname.match(/^\/entity\/(\d+)/);
+    if (match) return Number(match[1]);
+    const query = new URLSearchParams(location.search).get("entity");
+    return query && /^\d+$/.test(query) ? Number(query) : 0;
+  })();
+
   const LEVEL_LABEL = { red: "红·重大", orange: "橙·较大", yellow: "黄·关注", blue: "蓝·常规" };
   const LEVEL_SHORT = { red: "红色", orange: "橙色", yellow: "黄色", blue: "蓝色" };
   const CATEGORY_LABEL = { celebrity: "艺人 / 名人", sports: "体育明星", ip: "知名 IP", show: "节目 / 剧集" };
@@ -1835,8 +1844,28 @@
     });
   }
 
+  function applyFocusMode() {
+    if (!FOCUS_ENTITY_ID) return;
+    document.body.classList.add("focus-mode");
+    document.title = "实体档案 · 舆情侦探";
+    const actions = document.querySelector(".top-actions");
+    if (actions && !document.getElementById("focusBackHome")) {
+      const link = document.createElement("a");
+      link.id = "focusBackHome";
+      link.className = "btn btn-ghost";
+      link.href = "/";
+      link.textContent = "返回首页";
+      actions.prepend(link);
+    }
+  }
+
   async function init() {
     bindEvents();
+    applyFocusMode();
+    if (FOCUS_ENTITY_ID) {
+      await loadDetail(FOCUS_ENTITY_ID);
+      return;
+    }
     await Promise.all([loadDashboard(), loadEntities(), loadHotAlerts()]);
     setInterval(loadHotAlerts, 45000);
   }
