@@ -29,6 +29,10 @@ async def _run() -> int:
     # 读取数据库中的 AI 模式，确保热搜收录与后台所选模式一致
     # （队列模式生成 TRAE 待处理任务 / API 模式自动判定 / 规则模式兜底）。
     ai_settings.apply()
+    settings = services.hot_scan_settings()
+    if not settings["enabled"]:
+        print("[hot-scan] 后台已关闭定时抓取，跳过本次执行")
+        return 0
     result = await services.scan_hot(trigger="scheduled")
 
     pending = list(services._HOT_ALERT_TASKS)

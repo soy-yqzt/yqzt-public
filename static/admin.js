@@ -9,6 +9,7 @@
     batchJobId: Number(localStorage.getItem("yqzt_batch_job") || 0) || null,
     batchTimer: null,
     hotSources: [],
+    hotScanSettings: {},
     hotScans: [],
     hotAlerts: [],
     hotAlertStats: {},
@@ -1108,10 +1109,13 @@
       ]);
       state.hotSources = sources.items || [];
       state.hotScheduler = sources.scheduler || {};
+      state.hotScanSettings = (sources.scheduler && sources.scheduler.settings)
+        || sources.scanSettings || {};
       state.hotScans = scans.items || [];
       state.hotAlerts = alerts.items || [];
       state.hotAlertStats = alerts.stats || {};
       renderHotSources();
+      renderHotScanSettings();
       renderHotScans();
       renderHotAlerts();
     } catch (err) {
@@ -1275,16 +1279,52 @@
     }
   }
 
+  function renderHotScanSettings() {
+    const settings = state.hotScanSettings || {};
+    $("#hotScanEnabled").checked = settings.enabled !== false;
+    $("#hotScanAutoArchive").checked = settings.autoArchive !== false;
+    $("#hotScanAutoLimit").value = settings.autoArchiveLimit || 6;
+  }
+
+  async function saveHotScanSettings() {
+    try {
+      const data = await api("/api/admin/hot/scan-settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: $("#hotScanEnabled").checked,
+          autoArchive: $("#hotScanAutoArchive").checked,
+          autoArchiveLimit: Number($("#hotScanAutoLimit").value),
+        }),
+      });
+      state.hotScanSettings = data.scanSettings || {};
+      state.hotScheduler = data.scheduler || state.hotScheduler;
+      renderHotScanSettings();
+      renderHotScans();
+      toast("抓取监测设置已保存", "ok");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
   function renderHotScans() {
     const latest = state.hotScans[0];
     const scheduler = state.hotScheduler || {};
-    const schedulerText = !scheduler.enabled
-      ? "定时调度已关闭"
-      : `${scheduler.running ? "定时调度运行中" : "定时调度未启动"} · 每 ${scheduler.tickSeconds || 60} 秒检查`;
+    const settings = state.hotScanSettings || {};
+    let schedulerText;
+    if (settings.enabled === false) {
+      schedulerText = "定时抓取已关闭（「立即抓取」仍可用）";
+    } else if (scheduler.enabled) {
+      schedulerText = `${scheduler.running ? "容器内定时调度运行中" : "容器内定时调度未启动"} · 每 ${scheduler.tickSeconds || 60} 秒检查`;
+    } else {
+      schedulerText = "定时抓取由外部定时任务（GitHub Actions）驱动 · 容器内调度未启用";
+    }
+    const archiveText = settings.autoArchive === false
+      ? "自动建档已关闭"
+      : `命中负面自动建档，单次最多 ${settings.autoArchiveLimit || 6} 个`;
     const latestText = latest
       ? `最近一次：${formatTime(latest.started_at)} · ${latest.trigger === "scheduled" ? "定时" : "手动"} · ${latest.status} · ${latest.item_count || 0} 条 · ${latest.error_count || 0} 个源失败`
       : "暂无抓取记录。";
-    $("#hotScanHint").textContent = `${schedulerText}\n${latestText}`;
+    $("#hotScanHint").textContent = `${schedulerText}\n${archiveText}\n${latestText}`;
     $("#hotScanHistory").innerHTML = state.hotScans.length ? `
       <table class="admin-table">
         <thead><tr><th>开始时间</th><th>触发</th><th>状态</th><th>条数</th><th>各源数量</th><th>失败源</th></tr></thead>
@@ -1381,6 +1421,7 @@
     $("#saveAiConfig").addEventListener("click", saveAiConfig);
     $("#testAiConfig").addEventListener("click", testAiConfig);
     $("#saveHotSources").addEventListener("click", saveHotSources);
+    $("#saveHotScanSettings").addEventListener("click", saveHotScanSettings);
     $("#runHotScan").addEventListener("click", runHotScan);
     $("#reloadHotAlerts").addEventListener("click", loadHot);
     $("#reloadReview").addEventListener("click", loadReview);

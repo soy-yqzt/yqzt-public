@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>舆情侦探 · 管理后台</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3.4.1-20261229" />
-  <link rel="stylesheet" href="/static/admin.css?v=3.4.1-20261229" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.5.0-20261229" />
+  <link rel="stylesheet" href="/static/admin.css?v=3.5.0-20261229" />
 </head>
 <body>
   <header class="topbar">
@@ -305,7 +305,16 @@
             <h2>抓取监测</h2>
             <button id="runHotScan" class="btn btn-primary" type="button">立即抓取</button>
           </div>
+          <div class="hot-scan-settings">
+            <label class="hot-scan-toggle"><input id="hotScanEnabled" type="checkbox" /> 启用定时抓取</label>
+            <label class="hot-scan-toggle"><input id="hotScanAutoArchive" type="checkbox" /> 命中负面自动建档</label>
+            <label class="hot-scan-toggle">单次自动建档上限
+              <input id="hotScanAutoLimit" type="number" min="1" max="20" />
+            </label>
+            <button id="saveHotScanSettings" class="btn btn-ghost" type="button">保存</button>
+          </div>
           <div id="hotScanHint" class="admin-note">正在读取抓取记录…</div>
+          <p class="hint">「立即抓取」不受定时开关影响；关闭定时抓取后，容器内调度与 GitHub Actions 定时任务都会跳过。</p>
         </section>
       </div>
       <section class="panel admin-card" style="margin-top:16px">
@@ -498,6 +507,6 @@
   </div>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="/static/admin.js?v=3.4.1-20261229"></script>
+  <script src="/static/admin.js?v=3.5.0-20261229"></script>
 </body>
 </html>

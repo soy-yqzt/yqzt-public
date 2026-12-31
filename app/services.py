@@ -2153,6 +2153,68 @@ def _ensure_hot_source_rows(conn: sqlite3.Connection) -> None:
             )
 
 
+_HOT_SETTINGS_KEY = "hot.scanSettings"
+
+
+def hot_scan_settings() -> dict[str, Any]:
+    """抓取监测的全局设置：定时抓取开关与自动建档策略（数据库持久化）。"""
+    data: dict[str, Any] = {
+        "enabled": True,
+        "autoArchive": bool(config.HOT_ALERT_AUTO_COLLECT),
+        "autoArchiveLimit": int(config.HOT_ALERT_MAX_ARCHIVES),
+        "source": "default",
+        "updatedAt": None,
+    }
+    try:
+        with db() as conn:
+            row = conn.execute(
+                "SELECT value, updated_at FROM app_settings WHERE key=?", (_HOT_SETTINGS_KEY,)
+            ).fetchone()
+    except Exception:  # noqa: BLE001 - 数据库未就绪时回退默认值
+        return data
+    if not row:
+        return data
+    raw = pj(row["value"], {})
+    if isinstance(raw, dict):
+        if "enabled" in raw:
+            data["enabled"] = bool(raw["enabled"])
+        if "autoArchive" in raw:
+            data["autoArchive"] = bool(raw["autoArchive"])
+        try:
+            data["autoArchiveLimit"] = max(
+                1, min(20, int(raw.get("autoArchiveLimit", data["autoArchiveLimit"])))
+            )
+        except (TypeError, ValueError):
+            pass
+        data["source"] = "database"
+        data["updatedAt"] = row["updated_at"]
+    return data
+
+
+def save_hot_scan_settings(payload: dict[str, Any]) -> dict[str, Any]:
+    current = hot_scan_settings()
+    limit_raw = payload.get("autoArchiveLimit", current["autoArchiveLimit"])
+    try:
+        limit = int(limit_raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("单次自动建档上限需为 1-20 的整数") from exc
+    if not (1 <= limit <= 20):
+        raise ValueError("单次自动建档上限需为 1-20 的整数")
+    data = {
+        "enabled": bool(payload.get("enabled", current["enabled"])),
+        "autoArchive": bool(payload.get("autoArchive", current["autoArchive"])),
+        "autoArchiveLimit": limit,
+    }
+    with db() as conn:
+        conn.execute(
+            """INSERT INTO app_settings(key, value, updated_at) VALUES(?,?,?)
+            ON CONFLICT(key) DO UPDATE SET
+                value=excluded.value, updated_at=excluded.updated_at""",
+            (_HOT_SETTINGS_KEY, j(data), now_iso()),
+        )
+    return hot_scan_settings()
+
+
 async def scan_hot(
     ai_recognize: bool = False,
     *,
@@ -2257,8 +2319,11 @@ async def scan_hot(
         recognition = {"items": recognize_hot_entities(result["items"]), "status": "heuristic"}
         if ai_recognize and config.AI_ENABLED:
             recognition = await ai.extract_hot_entities([x["title"] for x in result["items"]])
-        if config.HOT_ALERT_AUTO_COLLECT and new_alert_ids:
-            _schedule_hot_alert_archive(new_alert_ids[: config.HOT_ALERT_MAX_ARCHIVES])
+        settings = hot_scan_settings()
+        if settings["autoArchive"] and new_alert_ids:
+            _schedule_hot_alert_archive(
+                new_alert_ids[: int(settings["autoArchiveLimit"])]
+            )
         return {
             "scanId": scan_id,
             "fetchedAt": fetched_at,
@@ -2348,18 +2413,31 @@ def set_hot_source_enabled(source_key: str, enabled: bool) -> list[dict[str, Any
 
 
 def hot_scheduler_status() -> dict[str, Any]:
+    settings = hot_scan_settings()
+    if not settings["enabled"]:
+        schedule_source = "disabled"
+    elif config.HOT_SCHEDULER_ENABLED:
+        schedule_source = "container"
+    else:
+        # 容器内调度被环境变量关闭时，生产环境由 GitHub Actions 定时任务
+        # 直接连数据库执行 scripts/hot_scan_once.py。
+        schedule_source = "external"
     return {
         "enabled": bool(config.HOT_SCHEDULER_ENABLED),
         "running": bool(_hot_scheduler_task and not _hot_scheduler_task.done()),
         "tickSeconds": config.HOT_SCHEDULER_TICK,
         "lastRunAt": _hot_scheduler_last_run,
         "lastError": _hot_scheduler_last_error,
+        "scheduleSource": schedule_source,
+        "settings": settings,
     }
 
 
 async def run_due_hot_scans() -> dict[str, Any]:
     """检查各源是否到期，将到期且启用的源合并为一次抓取。"""
     global _hot_scheduler_last_run, _hot_scheduler_last_error
+    if not hot_scan_settings()["enabled"]:
+        return {"triggered": [], "disabled": True}
     now = datetime.now(timezone.utc)
     due: list[str] = []
     for item in hot_source_config():

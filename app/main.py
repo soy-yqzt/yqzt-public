@@ -39,7 +39,7 @@ async def lifespan(app: FastAPI):
         await services.stop_hot_scheduler()
 
 
-app = FastAPI(title="舆情侦探", version="3.4.1", lifespan=lifespan)
+app = FastAPI(title="舆情侦探", version="3.5.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(config.STATIC_DIR)), name="static")
 
 
@@ -166,6 +166,12 @@ class HotSourceRequest(BaseModel):
     interval_minutes: int | None = Field(default=None, ge=5, le=1440)
 
 
+class HotScanSettingsRequest(BaseModel):
+    enabled: bool | None = None
+    autoArchive: bool | None = None
+    autoArchiveLimit: int | None = Field(default=None, ge=1, le=20)
+
+
 class AdjudicateRequest(BaseModel):
     level: str
     reason: str
@@ -228,7 +234,7 @@ async def health():
     return {
         "ok": True,
         "service": "舆情侦探",
-        "version": "3.4.1",
+        "version": "3.5.0",
         "ruleVersion": grading.RULE_VERSION,
         "ai": ai.status(),
         "sources": [
@@ -752,7 +758,31 @@ async def test_ai_settings(body: AiTestRequest, _: None = Depends(require_admin)
 
 @app.get("/api/admin/hot/sources")
 async def hot_sources(_: None = Depends(require_admin)):
-    return {"items": services.hot_source_config(), "scheduler": services.hot_scheduler_status()}
+    return {
+        "items": services.hot_source_config(),
+        "scheduler": services.hot_scheduler_status(),
+        "scanSettings": services.hot_scan_settings(),
+    }
+
+
+@app.put("/api/admin/hot/scan-settings")
+async def update_hot_scan_settings(
+    body: HotScanSettingsRequest, _: None = Depends(require_admin)
+):
+    try:
+        settings = services.save_hot_scan_settings(
+            {
+                "enabled": body.enabled,
+                "autoArchive": body.autoArchive,
+                "autoArchiveLimit": body.autoArchiveLimit,
+            }
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "scanSettings": settings,
+        "scheduler": services.hot_scheduler_status(),
+    }
 
 
 @app.post("/api/admin/hot/sources/{source_key}")
